@@ -408,11 +408,18 @@ class GitRepository(BaseRepository):
         logger.info("Checkout finished")
 
     def has_revision(self, revision):
-        """Check whether a revision exists in the local Git repository."""
+        """Check whether a revision exists in the local Git repository.
+
+        The clone is a partial one, so Git would otherwise fetch a missing
+        full hash from origin before answering: a stack's parent commits
+        usually only exist on the author's machine, and each failed fetch
+        against GitHub takes about a minute on a full history.
+        """
         if not revision:
             return False
         try:
-            self.repo.git.cat_file("-e", f"{revision}^{{commit}}")
+            with self.repo.git.custom_environment(GIT_NO_LAZY_FETCH="1"):
+                self.repo.git.cat_file("-e", f"{revision}^{{commit}}")
             return True
         except GitCommandError:
             return False
