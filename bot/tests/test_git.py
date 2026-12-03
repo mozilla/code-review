@@ -55,6 +55,31 @@ def test_normalize_patch():
     git_patch = "--- a/x\n+++ b/x\n@@ -1 +1 @@\n-a\n+b\n"
     assert GitRepository.normalize_patch(git_patch) == git_patch
 
+    # A missing final newline is added, nothing else changes
+    assert GitRepository.normalize_patch(git_patch[:-1]) == git_patch
+
+
+def test_normalize_patch_keeps_control_characters():
+    """A carriage return or a form feed inside a hunk belongs to the patched
+    file: the hunk must reach git apply byte for byte, or a patch on one of the
+    thousands of CRLF files in Firefox no longer matches the file."""
+    patch = (
+        "diff --git a/svgm.manifest b/svgm.manifest\n"
+        "deleted file mode 100644\n"
+        "--- a/svgm.manifest\n"
+        "+++ /dev/null\n"
+        "@@ -1,2 +0,0 @@\n"
+        "-# Painting text\r\n"
+        "-% http://localhost/tests/svgx/hixie-003.xml\r\n"
+        "diff --git a/page.txt b/page.txt\n"
+        "--- a/page.txt\n"
+        "+++ b/page.txt\n"
+        "@@ -1 +1 @@\n"
+        "-one\x0ctwo\n"
+        "+one\x0cthree\n"
+    )
+    assert GitRepository.normalize_patch(patch) == patch
+
 
 def test_has_revision(mock_mc_git):
     head = mock_mc_git.repo.head.commit.hexsha
@@ -844,6 +869,41 @@ def test_apply_patch_fetches_the_patched_files_ahead(tmpdir, monkeypatch):
     assert fetched == [1]
     assert missing - missing_blobs(git_repo.repo) == {current}
     assert os.listdir(git_repo.dir) == [".git"]
+
+
+def test_apply_patch_keeps_crlf_files(tmpdir):
+    """A patch on a file with CRLF line endings carries the carriage returns in
+    its hunk: they must reach git apply untouched, or the hunk no longer
+    matches the file (Firefox tracks thousands of such files)."""
+    from git import Actor, Repo
+
+    origin, tip = make_partial_origin(tmpdir)
+    actor = Actor("test", "test")
+    with open(os.path.join(origin.working_dir, "svgm.manifest"), "wb") as f:
+        f.write(b"# Painting text\r\n% http://localhost/tests/svgx/hixie-003.xml\r\n")
+    origin.index.add(["svgm.manifest"])
+    origin.index.commit("CRLF manifest", author=actor, committer=actor)
+
+    try_dir = str(tmpdir.mkdir("partial-try.git").realpath())
+    Repo.init(try_dir, bare=True)
+    git_repo = make_partial_repository(tmpdir, origin, try_dir)
+    git_repo.clone()
+    git_repo.clean()
+
+    # The patch deletes the file, built by origin itself so its hunk is exact
+    os.unlink(os.path.join(origin.working_dir, "svgm.manifest"))
+    patch = MagicMock(patch=origin.git.diff() + "\n")
+    origin.git.checkout("--", "svgm.manifest")
+    assert "\r\n" in patch.patch
+
+    commit = {"author": {"name": "John Doe", "email": "john@allizom.org"}}
+    new = git_repo.apply_patch(
+        patch, "Drop the manifest", commit, git_repo.default_revision
+    )
+
+    assert git_repo.repo.head.commit.hexsha == new
+    assert "svgm.manifest" not in git_repo.repo.git.ls_tree("--name-only", "HEAD")
+    assert "README.md" in git_repo.repo.git.ls_tree("--name-only", "HEAD")
 
 
 def test_git_files_reads_a_revision_in_place(tmpdir):
