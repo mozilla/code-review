@@ -15,6 +15,7 @@ from code_review_bot.backend import BackendAPI
 from code_review_bot.report.base import Reporter
 from code_review_bot.revisions import PhabricatorRevision
 from code_review_bot.tasks.a11y_frontend import handle_a11y_review_group
+from code_review_bot.tasks.build import BuildIssue
 from code_review_bot.tasks.clang_tidy_external import ExternalTidyIssue
 from code_review_bot.tasks.coverage import CoverageIssue
 from code_review_bot.testing_policy import apply_testing_policy_tag
@@ -389,9 +390,27 @@ class PhabricatorReporter(Reporter):
                 phabricator_diff_url=phabricator_diff_url,
             )
 
-        # Calc stats for issues inside the patch, grouped by class and sorted by number of issues
+        # Failed build tasks are summarized on a single line to keep the comment short
         defects = []
-        stats = self.calc_stats(issues)
+        failed_builds = {
+            issue.analyzer.display_name: issue.analyzer.log
+            for issue in issues
+            if isinstance(issue, BuildIssue)
+        }
+        if failed_builds:
+            defects.append(
+                " - Build failed on {}".format(
+                    ", ".join(
+                        f"[{name}]({log})"
+                        for name, log in sorted(failed_builds.items())
+                    )
+                )
+            )
+
+        # Calc stats for other issues inside the patch, grouped by class and sorted by number of issues
+        stats = self.calc_stats(
+            [issue for issue in issues if not isinstance(issue, BuildIssue)]
+        )
         for stat in sorted(stats, key=lambda x: (x["total"], x["analyzer"])):
             defect_nb = []
             if stat["nb_build_errors"] > 0:
