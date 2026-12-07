@@ -464,7 +464,9 @@ class GitRepository(BaseRepository):
            lacks applied back: the tree of the author;
         2. the same with only the parents known to have landed after it, when
            some were uncertain: they may have been wrongly found missing;
-        3. the default revision, ahead by every commit landed since.
+        3. the commit its closest merged parent landed as, ahead of the tree
+           of the author by the commits landed before it;
+        4. the default revision, ahead by every commit landed since.
         """
         if self.use_latest_revision:
             return [BaseAttempt("default revision", self.default_revision, [], False)]
@@ -490,6 +492,9 @@ class GitRepository(BaseRepository):
                         False,
                     )
                 )
+        landed = self.find_landed_parent(build, patch)
+        if landed:
+            attempts.append(BaseAttempt("landed parent", landed, [], True))
         attempts.append(
             BaseAttempt("default revision", self.default_revision, [], True)
         )
@@ -533,6 +538,18 @@ class GitRepository(BaseRepository):
                 until or self.default_revision,
             ]
         return self.repo.git.log(*args).strip() or None
+
+    def find_landed_parent(self, build, patch):
+        """The commit the closest merged parent of a patch landed as, looked
+        for after the first public parent the stack was based on"""
+        parents = self.merged_parents(build, patch)
+        trailer = self.revision_trailer(parents[-1]) if parents else None
+        if not trailer:
+            return None
+        landed = self.find_landed_commit(trailer, self.find_first_public_parent(patch))
+        if not landed:
+            logger.info("Merged parent not found upstream", trailer=trailer)
+        return landed
 
     def merged_parent_state(self, patch, base):
         """Whether a patch merged upstream is in a base revision.

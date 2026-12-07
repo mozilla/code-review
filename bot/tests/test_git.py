@@ -378,10 +378,90 @@ def test_apply_build_keeps_merged_parents_in_public_parent(mock_mc_git):
     assert build.missing_base_revision is False
 
 
+def test_apply_build_on_landed_parent(mock_mc_git):
+    """A stack that does not apply on the first public parent, here because
+    its parent was amended while landing, is applied on the commit the parent
+    landed as, without the commits landed after it."""
+    repo = mock_mc_git.repo
+    public_parent = repo.head.commit.hexsha
+    land_upstream(repo, "parent.txt", "amended\n", "Landed earlier")
+    landed = land_upstream(
+        repo,
+        "parent.txt",
+        "amended\n",
+        f"Landed parent\n\nDifferential Revision: {PHABRICATOR_URL}/D10",
+    )
+    # A later revision whose id starts with the parent's does not match
+    land_upstream(
+        repo,
+        "landed.txt",
+        "landed\n",
+        f"Landed since\n\nDifferential Revision: {PHABRICATOR_URL}/D100",
+    )
+
+    build = MockBuild(1234, "PHID-REPO-mc", 5678, "PHID-HMBT-deadbeef", {})
+    build.stack = [
+        make_patch(
+            1,
+            new_file_diff("parent.txt", "parent"),
+            public_parent,
+            None,
+            True,
+            revision=10,
+        ),
+        make_patch(
+            2,
+            change_diff("parent.txt", "amended", "child"),
+            "abcdef123456",
+            public_parent[:12],
+            revision=11,
+        ),
+    ]
+
+    parent = mock_mc_git.apply_build(build)
+
+    assert repo.git.show(f"{parent}:parent.txt") == "child"
+    assert repo.commit(parent).parents[0].hexsha == landed
+    # Ahead of the tree of the author: reported as a missing base revision,
+    # with the base of the diff
+    assert build.missing_base_revision is True
+    assert build.base_revision == "abcdef123456"
+    assert build.actual_base_revision == landed
+    assert mock_mc_git.base_commit == landed
+
+
+def test_apply_build_on_landed_parent_without_public_parent(mock_mc_git):
+    """Without a first public parent, the landed parent is searched among
+    the recent commits."""
+    repo = mock_mc_git.repo
+    landed = land_upstream(
+        repo,
+        "parent.txt",
+        "parent\n",
+        f"Landed parent\n\nDifferential Revision: {PHABRICATOR_URL}/D10",
+    )
+    land_upstream(repo, "landed.txt", "landed\n", "Landed since")
+
+    build = MockBuild(1234, "PHID-REPO-mc", 5678, "PHID-HMBT-deadbeef", {})
+    build.stack = [
+        make_patch(1, new_file_diff("parent.txt", "parent"), "a" * 40, None, True, 10),
+        make_patch(
+            2, change_diff("parent.txt", "parent", "child"), "abcdef123456", None
+        ),
+    ]
+
+    parent = mock_mc_git.apply_build(build)
+
+    assert repo.commit(parent).parents[0].hexsha == landed
+    assert build.missing_base_revision is True
+    assert mock_mc_git.base_commit == landed
+
+
 def test_apply_build_first_public_parent_retries_on_default(mock_mc_git):
     """A stack that does not apply on the first public parent, here because
-    its parent was amended while landing, is applied on the default revision
-    instead, reported as a missing base revision."""
+    its parent was amended while landing, and whose parent is not found
+    upstream (no Differential Revision trailer), is applied on the default
+    revision instead."""
     repo = mock_mc_git.repo
     public_parent = repo.head.commit.hexsha
     landed = land_upstream(repo, "parent.txt", "amended\n", "Landed parent")
