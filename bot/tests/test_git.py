@@ -10,6 +10,7 @@ from unittest.mock import MagicMock
 import pytest
 from conftest import MockBuild
 from git.exc import GitCommandError
+from libmozdata.phabricator import PhabricatorPatch
 
 from code_review_bot.git import GitRepository, GitWorker
 from code_review_bot.vcs import MAX_PUSH_RETRIES, BaseWorker
@@ -65,17 +66,163 @@ def test_has_revision(mock_mc_git):
     assert mock_mc_git.has_revision(None) is False
 
 
-def test_get_base_identifier_no_git2hg(mock_mc_git):
-    """The git base is used directly: no Lando git2hg lookup."""
+def attempts_of(repository, *stack):
+    """The (name, base, rebased) of the bases a stack would be tried on"""
+    build = MockBuild(1234, "PHID-REPO-mc", 5678, "PHID-HMBT-deadbeef", {})
+    build.stack = list(stack)
+    return [
+        (attempt.name, attempt.base, attempt.rebased)
+        for attempt in repository.base_attempts(repository.select_stack(build))
+    ]
+
+
+def test_base_attempts(mock_mc_git):
+    """The git base is used directly (no Lando git2hg lookup); a missing one
+    falls back to the first public parent, then to the default revision."""
     head = mock_mc_git.repo.head.commit.hexsha
+    default = ("default revision", mock_mc_git.default_revision, True)
 
-    present = MagicMock(base_revision=head)
-    assert mock_mc_git.get_base_identifier([present]) == head
+    # A known base revision takes precedence over the first public parent
+    present = make_patch(1, "", head, "deadbeef" * 5)
+    assert attempts_of(mock_mc_git, present) == [("base revision", head, False)]
 
-    # An unknown base is returned as-is: apply_build detects it is missing,
-    # records it on the build and falls back to the default revision
-    absent = MagicMock(base_revision="abcdef123456")
-    assert mock_mc_git.get_base_identifier([absent]) == "abcdef123456"
+    local = make_patch(1, "", "abcdef123456", head[:12])
+    assert attempts_of(mock_mc_git, local) == [
+        ("first public parent", head[:12], False),
+        default,
+    ]
+
+    # Neither is known: the default revision, reported as a missing base
+    unknown = make_patch(1, "", "abcdef123456", "deadbeef")
+    assert attempts_of(mock_mc_git, unknown) == [default]
+
+    # use_latest_revision always applies on the default revision
+    mock_mc_git.use_latest_revision = True
+    assert attempts_of(mock_mc_git, local) == [
+        ("default revision", mock_mc_git.default_revision, False)
+    ]
+
+
+def land_upstream(repo, path, content, message):
+    """Commit a file on the local branch and push it to origin, as a commit
+    landed upstream since the base of a diff. Return its hash."""
+    with open(os.path.join(repo.working_dir, path), "w") as f:
+        f.write(content)
+    repo.index.add([path])
+    commit = repo.index.commit(message).hexsha
+    repo.remotes.origin.push(repo.active_branch.name)
+    repo.remotes.origin.fetch()
+    return commit
+
+
+def make_patch(id, diff, base_revision, first_public_parent, merged=False):
+    return PhabricatorPatch(
+        id,
+        f"PHID-DIFF-{id}",
+        diff,
+        base_revision,
+        [{"message": f"Bug XXX - Patch {id}", "author": None}],
+        merged,
+        first_public_parent=first_public_parent,
+    )
+
+
+def new_file_diff(path, content):
+    return (
+        f"diff --git a/{path} b/{path}\n"
+        "new file mode 100644\n"
+        "--- /dev/null\n"
+        f"+++ b/{path}\n"
+        "@@ -0,0 +1,1 @@\n"
+        f"+{content}\n"
+    )
+
+
+def change_diff(path, old, new):
+    return (
+        f"diff --git a/{path} b/{path}\n"
+        f"--- a/{path}\n"
+        f"+++ b/{path}\n"
+        "@@ -1,1 +1,1 @@\n"
+        f"-{old}\n"
+        f"+{new}\n"
+    )
+
+
+def test_apply_build_on_first_public_parent(mock_mc_git):
+    """A diff based on a local commit is applied on its first public parent,
+    not on the default revision with every commit landed since."""
+    repo = mock_mc_git.repo
+    public_parent = repo.head.commit.hexsha
+    land_upstream(repo, "landed.txt", "landed\n", "Landed since")
+
+    build = MockBuild(1234, "PHID-REPO-mc", 5678, "PHID-HMBT-deadbeef", {})
+    build.stack = [
+        make_patch(
+            1, new_file_diff("new.txt", "new"), "abcdef123456", public_parent[:12]
+        )
+    ]
+
+    parent = mock_mc_git.apply_build(build)
+
+    assert repo.commit(parent).parents[0].hexsha == public_parent
+    assert build.missing_base_revision is False
+    assert build.base_revision == public_parent[:12]
+    assert build.actual_base_revision == public_parent[:12]
+    assert mock_mc_git.base_commit == public_parent
+
+
+def test_apply_build_first_public_parent_retries_on_default(mock_mc_git):
+    """A stack that does not apply on the first public parent, here because
+    its parent was amended while landing, is applied on the default revision
+    instead, reported as a missing base revision."""
+    repo = mock_mc_git.repo
+    public_parent = repo.head.commit.hexsha
+    landed = land_upstream(repo, "parent.txt", "amended\n", "Landed parent")
+
+    build = MockBuild(1234, "PHID-REPO-mc", 5678, "PHID-HMBT-deadbeef", {})
+    build.stack = [
+        make_patch(1, new_file_diff("parent.txt", "parent"), public_parent, None, True),
+        make_patch(
+            2,
+            change_diff("parent.txt", "amended", "child"),
+            "abcdef123456",
+            public_parent[:12],
+        ),
+    ]
+
+    parent = mock_mc_git.apply_build(build)
+
+    assert repo.git.show(f"{parent}:parent.txt") == "child"
+    assert repo.commit(parent).parents[0].hexsha == landed
+    # The fallback is reported like any missing base revision
+    assert build.missing_base_revision is True
+    assert build.base_revision == "abcdef123456"
+    assert build.actual_base_revision == mock_mc_git.default_revision
+    assert mock_mc_git.base_commit == landed
+
+
+def test_apply_build_first_public_parent_error_on_default(mock_mc_git):
+    """A stack that applies neither on the first public parent nor on the
+    default revision raises the error from the default revision."""
+    repo = mock_mc_git.repo
+    public_parent = repo.head.commit.hexsha
+    land_upstream(repo, "landed.txt", "landed\n", "Landed since")
+
+    bad = (
+        "diff --git a/missing.txt b/missing.txt\n"
+        "--- a/missing.txt\n"
+        "+++ b/missing.txt\n"
+        "@@ -1,1 +1,1 @@\n"
+        "-a\n"
+        "+b\n"
+    )
+    build = MockBuild(1234, "PHID-REPO-mc", 5678, "PHID-HMBT-deadbeef", {})
+    build.stack = [make_patch(1, bad, "abcdef123456", public_parent[:12])]
+
+    with pytest.raises(GitCommandError):
+        mock_mc_git.apply_build(build)
+    assert build.actual_base_revision == mock_mc_git.default_revision
 
 
 def missing_blobs(repo):

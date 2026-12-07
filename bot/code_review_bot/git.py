@@ -10,12 +10,12 @@ import subprocess
 import tempfile
 import threading
 from functools import lru_cache
+from typing import NamedTuple
 from urllib.parse import urlparse
 
 import structlog
 from git import Repo
 from git.exc import GitCommandError
-from libmozdata.phabricator import PhabricatorPatch
 from simple_github import AppAuth, AppInstallationAuth
 
 from code_review_bot.vcs import BaseRepository, BaseWorker
@@ -36,6 +36,15 @@ DIFF_HEADER_TIMESTAMP = re.compile(
 
 # Number of paths or object ids handed to one git command
 OBJECTS_CHUNK = 500
+
+
+class BaseAttempt(NamedTuple):
+    """A base revision to apply a stack on, and whether it is ahead of the
+    tree of the author, so that issues may be positioned at the wrong lines"""
+
+    name: str
+    base: str
+    rebased: bool
 
 
 def build_repo_slug(repo_url):
@@ -417,17 +426,39 @@ class GitRepository(BaseRepository):
         except GitCommandError:
             return False
 
-    def get_base_identifier(self, needed_stack: list[PhabricatorPatch]) -> str:
-        """Return the base identifier to apply patches against.
+    def base_attempts(self, needed_stack) -> list[BaseAttempt]:
+        """The base revisions to try the stack on, in order.
 
         Unlike Mercurial, the base revision is already a Git hash, so there is
-        no Lando ``git2hg`` conversion. A base revision missing locally is
-        handled by ``apply_build``, which records it on the build and falls
-        back to the default revision.
+        no Lando ``git2hg`` conversion. A base revision missing locally (e.g. a
+        commit only in the author's tree, like their copy of a parent revision
+        landed since) falls back to:
+
+        1. the first public parent of the diff, the public base of the local
+           stack of the author: the tree of the author, unless it lacks parents
+           of the stack that landed since;
+        2. the default revision, ahead by every commit landed since.
         """
         if self.use_latest_revision:
-            return self.default_revision
-        return needed_stack[0].base_revision
+            return [BaseAttempt("default revision", self.default_revision, False)]
+        patch = needed_stack[0]
+        if self.has_revision(patch.base_revision):
+            return [BaseAttempt("base revision", patch.base_revision, False)]
+
+        attempts = []
+        first_public_parent = self.find_first_public_parent(patch)
+        if first_public_parent:
+            attempts.append(
+                BaseAttempt("first public parent", first_public_parent, False)
+            )
+        attempts.append(BaseAttempt("default revision", self.default_revision, True))
+        return attempts
+
+    def find_first_public_parent(self, patch):
+        """The first public parent of a patch, when available locally"""
+        if self.has_revision(patch.first_public_parent):
+            return patch.first_public_parent
+        return None
 
     def update_index(self, revision, reload=False):
         """Detach HEAD at a revision and load its tree in the index, unless
@@ -480,11 +511,45 @@ class GitRepository(BaseRepository):
         prefetch_blobs(self.repo, "origin", revision, paths)
 
     def apply_build(self, build):
-        parent = super().apply_build(build)
+        """Apply the stack of a build on the first base revision it applies
+        on (see ``base_attempts``), and record that base on the build"""
+        needed_stack = self.select_stack(build)
+        if not needed_stack:
+            logger.info("All the patches are already applied")
+            self.base_commit = self.repo.commit(self.default_revision).hexsha
+            return self.default_revision
+
+        submitted = needed_stack[0].base_revision
+        attempts = self.base_attempts(needed_stack)
+        for index, attempt in enumerate(attempts):
+            # Recorded before applying, so a stack that applies nowhere is
+            # reported with the last base tried
+            build.base_revision = submitted if attempt.rebased else attempt.base
+            build.missing_base_revision = attempt.rebased
+            build.actual_base_revision = attempt.base
+            if attempt.base == self.default_revision and attempt.rebased:
+                logger.warning(
+                    "Missing base revision from Phabricator",
+                    revision=submitted,
+                    fallback=self.default_revision,
+                )
+            logger.info(
+                f"Applying patches on the {attempt.name}", revision=attempt.base
+            )
+            try:
+                parent = self.apply_patches(needed_stack, attempt.base)
+                break
+            except GitCommandError as e:
+                if index == len(attempts) - 1:
+                    raise
+                logger.info(
+                    f"Patches do not apply on the {attempt.name}, trying the next base",
+                    error=str(e),
+                )
+
         # Resolved to a hash so the try_task_config.json can carry it even when
         # the base is a symbolic revision such as origin/main
-        base = getattr(build, "actual_base_revision", None) or parent
-        self.base_commit = self.repo.commit(base).hexsha
+        self.base_commit = self.repo.commit(attempt.base).hexsha
         return parent
 
     @staticmethod
