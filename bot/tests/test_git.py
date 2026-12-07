@@ -72,7 +72,7 @@ def attempts_of(repository, *stack):
     build.stack = list(stack)
     return [
         (attempt.name, attempt.base, attempt.rebased)
-        for attempt in repository.base_attempts(repository.select_stack(build))
+        for attempt in repository.base_attempts(build, repository.select_stack(build))
     ]
 
 
@@ -103,6 +103,9 @@ def test_base_attempts(mock_mc_git):
     ]
 
 
+PHABRICATOR_URL = "https://phabricator.services.mozilla.com"
+
+
 def land_upstream(repo, path, content, message):
     """Commit a file on the local branch and push it to origin, as a commit
     landed upstream since the base of a diff. Return its hash."""
@@ -115,13 +118,18 @@ def land_upstream(repo, path, content, message):
     return commit
 
 
-def make_patch(id, diff, base_revision, first_public_parent, merged=False):
+def make_patch(
+    id, diff, base_revision, first_public_parent, merged=False, revision=None
+):
+    message = f"Bug XXX - Patch {id}"
+    if revision:
+        message += f"\n\nDifferential Revision: {PHABRICATOR_URL}/D{revision}"
     return PhabricatorPatch(
         id,
         f"PHID-DIFF-{id}",
         diff,
         base_revision,
-        [{"message": f"Bug XXX - Patch {id}", "author": None}],
+        [{"message": message, "author": None}],
         merged,
         first_public_parent=first_public_parent,
     )
@@ -170,6 +178,204 @@ def test_apply_build_on_first_public_parent(mock_mc_git):
     assert build.base_revision == public_parent[:12]
     assert build.actual_base_revision == public_parent[:12]
     assert mock_mc_git.base_commit == public_parent
+
+
+def landed_message(title, revision):
+    """The message of a commit landed by Lando, with the revision trailer"""
+    if not revision:
+        return title
+    return f"{title}\n\nDifferential Revision: {PHABRICATOR_URL}/D{revision}"
+
+
+# Merged parents found landed by their trailer, or by applying in reverse
+@pytest.mark.parametrize("revision", [10, None])
+def test_apply_build_restores_merged_parents(mock_mc_git, revision):
+    """Parents of the stack merged upstream after the first public parent
+    are applied back on it, rebuilding the tree of the author."""
+    repo = mock_mc_git.repo
+    public_parent = repo.head.commit.hexsha
+    land_upstream(
+        repo, "parent.txt", "parent\n", landed_message("Landed parent", revision)
+    )
+    land_upstream(repo, "landed.txt", "landed\n", "Landed since")
+
+    build = MockBuild(1234, "PHID-REPO-mc", 5678, "PHID-HMBT-deadbeef", {})
+    build.stack = [
+        make_patch(
+            1,
+            new_file_diff("parent.txt", "parent"),
+            public_parent,
+            None,
+            True,
+            revision=revision,
+        ),
+        make_patch(
+            2,
+            change_diff("parent.txt", "parent", "child"),
+            "abcdef123456",
+            public_parent[:12],
+        ),
+    ]
+
+    parent = mock_mc_git.apply_build(build)
+
+    # The patch on the restored parent, on the first public parent: none of
+    # the commits landed since is pushed
+    commits = list(repo.iter_commits(parent))
+    assert [c.message.splitlines()[0] for c in commits] == [
+        "Bug XXX - Patch 2",
+        "Bug XXX - Patch 1",
+        "Readme",
+    ]
+    assert repo.git.show(f"{parent}:parent.txt") == "child"
+    assert build.missing_base_revision is False
+    assert build.actual_base_revision == public_parent[:12]
+    # The decision task only sees the changes of the patch
+    assert mock_mc_git.base_commit == commits[1].hexsha
+
+
+# A parent landed before the first public parent, in a file changed again
+# since: found landed by its trailer, or wrongly found missing as it does not
+# apply in reverse, then the stack is applied on the first public parent alone
+@pytest.mark.parametrize("revision", [10, None])
+def test_apply_build_merged_parent_changed_again(mock_mc_git, revision):
+    """A merged parent whose file changed again before the first public
+    parent is not restored: the stack applies on the first public parent."""
+    repo = mock_mc_git.repo
+    land_upstream(
+        repo, "parent.txt", "parent\n", landed_message("Landed parent", revision)
+    )
+    public_parent = land_upstream(repo, "parent.txt", "edited\n", "Edited again")
+    land_upstream(repo, "landed.txt", "landed\n", "Landed since")
+
+    build = MockBuild(1234, "PHID-REPO-mc", 5678, "PHID-HMBT-deadbeef", {})
+    build.stack = [
+        make_patch(
+            1,
+            new_file_diff("parent.txt", "parent"),
+            "a" * 40,
+            None,
+            True,
+            revision=revision,
+        ),
+        make_patch(
+            2,
+            change_diff("parent.txt", "edited", "child"),
+            "abcdef123456",
+            public_parent[:12],
+        ),
+    ]
+
+    parent = mock_mc_git.apply_build(build)
+
+    assert repo.git.show(f"{parent}:parent.txt") == "child"
+    assert repo.commit(parent).parents[0].hexsha == public_parent
+    assert build.missing_base_revision is False
+    assert build.actual_base_revision == public_parent[:12]
+    assert mock_mc_git.base_commit == public_parent
+
+
+def test_apply_build_keeps_parents_known_missing(mock_mc_git):
+    """When restoring an uncertain parent fails, the parents known to have
+    landed after the first public parent are still restored."""
+    repo = mock_mc_git.repo
+    # Landed before the first public parent without a trailer, in a file
+    # changed again since: does not apply in reverse, so uncertain
+    land_upstream(repo, "old.txt", "old\n", "Landed old parent")
+    public_parent = land_upstream(repo, "old.txt", "edited\n", "Edited again")
+    # Landed after the first public parent with a trailer: known missing
+    land_upstream(repo, "parent.txt", "parent\n", landed_message("Landed parent", 10))
+    land_upstream(repo, "landed.txt", "landed\n", "Landed since")
+
+    build = MockBuild(1234, "PHID-REPO-mc", 5678, "PHID-HMBT-deadbeef", {})
+    build.stack = [
+        make_patch(1, new_file_diff("old.txt", "old"), "a" * 40, None, True),
+        make_patch(
+            2,
+            new_file_diff("parent.txt", "parent"),
+            "b" * 40,
+            None,
+            True,
+            revision=10,
+        ),
+        # Edits another file, so it would apply without its parent
+        make_patch(
+            3, new_file_diff("child.txt", "child"), "abcdef123456", public_parent[:12]
+        ),
+    ]
+
+    parent = mock_mc_git.apply_build(build)
+
+    commits = list(repo.iter_commits(parent, max_count=3))
+    assert [c.message.splitlines()[0] for c in commits] == [
+        "Bug XXX - Patch 3",
+        "Bug XXX - Patch 2",
+        "Edited again",
+    ]
+    assert build.missing_base_revision is False
+    assert mock_mc_git.base_commit == commits[1].hexsha
+
+
+def test_apply_build_restores_parent_landed_without_trailer(mock_mc_git):
+    """A parent whose trailer is not found upstream (it landed with another
+    message) is checked against the tree of the first public parent, which
+    lacks it: it is restored."""
+    repo = mock_mc_git.repo
+    public_parent = repo.head.commit.hexsha
+    land_upstream(repo, "parent.txt", "parent\n", "Landed parent, no trailer")
+
+    build = MockBuild(1234, "PHID-REPO-mc", 5678, "PHID-HMBT-deadbeef", {})
+    build.stack = [
+        make_patch(
+            1,
+            new_file_diff("parent.txt", "parent"),
+            public_parent,
+            None,
+            True,
+            revision=10,
+        ),
+        make_patch(
+            2, new_file_diff("child.txt", "child"), "abcdef123456", public_parent[:12]
+        ),
+    ]
+
+    parent = mock_mc_git.apply_build(build)
+
+    commits = list(repo.iter_commits(parent))
+    assert [c.message.splitlines()[0] for c in commits] == [
+        "Bug XXX - Patch 2",
+        "Bug XXX - Patch 1",
+        "Readme",
+    ]
+    assert mock_mc_git.base_commit == commits[1].hexsha
+
+
+def test_apply_build_keeps_merged_parents_in_public_parent(mock_mc_git):
+    """Merged parents already in the first public parent are not restored."""
+    repo = mock_mc_git.repo
+    land_upstream(repo, "grandparent.txt", "grandparent\n", "Landed grandparent")
+    public_parent = land_upstream(repo, "parent.txt", "parent\n", "Landed parent")
+    land_upstream(repo, "landed.txt", "landed\n", "Landed since")
+
+    build = MockBuild(1234, "PHID-REPO-mc", 5678, "PHID-HMBT-deadbeef", {})
+    build.stack = [
+        make_patch(
+            1, new_file_diff("grandparent.txt", "grandparent"), "a" * 40, None, True
+        ),
+        make_patch(2, new_file_diff("parent.txt", "parent"), "b" * 40, None, True),
+        make_patch(
+            3,
+            change_diff("parent.txt", "parent", "child"),
+            "abcdef123456",
+            public_parent[:12],
+        ),
+    ]
+
+    parent = mock_mc_git.apply_build(build)
+
+    assert repo.commit(parent).parents[0].hexsha == public_parent
+    assert mock_mc_git.base_commit == public_parent
+    assert build.missing_base_revision is False
 
 
 def test_apply_build_first_public_parent_retries_on_default(mock_mc_git):

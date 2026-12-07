@@ -9,6 +9,7 @@ import re
 import subprocess
 import tempfile
 import threading
+from contextlib import contextmanager
 from functools import lru_cache
 from typing import NamedTuple
 from urllib.parse import urlparse
@@ -16,6 +17,7 @@ from urllib.parse import urlparse
 import structlog
 from git import Repo
 from git.exc import GitCommandError
+from libmozdata.phabricator import PhabricatorPatch
 from simple_github import AppAuth, AppInstallationAuth
 
 from code_review_bot.vcs import BaseRepository, BaseWorker
@@ -37,13 +39,31 @@ DIFF_HEADER_TIMESTAMP = re.compile(
 # Number of paths or object ids handed to one git command
 OBJECTS_CHUNK = 500
 
+# The trailer Lando and moz-phab add to the commit message of a revision
+REVISION_TRAILER = re.compile(
+    r"^(Differential Revision: \S+/D\d+)[ \t]*$", re.MULTILINE
+)
+
+# How far back to look for the commit a merged parent landed as, without a
+# revision to search from
+LANDED_PARENT_SEARCH_DAYS = 30
+
+# Whether a merged parent is in a base revision: found by its landed commit,
+# found by its tree, or not found by its tree (it may be, in a file changed
+# again since)
+PARENT_PRESENT = "present"
+PARENT_MISSING = "missing"
+PARENT_UNCERTAIN = "uncertain"
+
 
 class BaseAttempt(NamedTuple):
-    """A base revision to apply a stack on, and whether it is ahead of the
-    tree of the author, so that issues may be positioned at the wrong lines"""
+    """A base revision to apply a stack on, with the merged parents to apply
+    back on it first, and whether it is ahead of the tree of the author, so
+    that issues may be positioned at the wrong lines"""
 
     name: str
     base: str
+    restore: list[PhabricatorPatch]
     rebased: bool
 
 
@@ -74,6 +94,12 @@ def ensure_remote(repo, name, url):
         logger.info("Update remote url", remote=name, url=url)
         remote.set_url(url)
     return remote
+
+
+def bre_escape(text):
+    """Escape text to match literally in a POSIX basic regular expression,
+    the syntax of `git log --grep`"""
+    return re.sub(r"([.*\[\]^$\\])", r"\\\1", text)
 
 
 def chunks(items):
@@ -426,7 +452,7 @@ class GitRepository(BaseRepository):
         except GitCommandError:
             return False
 
-    def base_attempts(self, needed_stack) -> list[BaseAttempt]:
+    def base_attempts(self, build, needed_stack) -> list[BaseAttempt]:
         """The base revisions to try the stack on, in order.
 
         Unlike Mercurial, the base revision is already a Git hash, so there is
@@ -434,24 +460,39 @@ class GitRepository(BaseRepository):
         commit only in the author's tree, like their copy of a parent revision
         landed since) falls back to:
 
-        1. the first public parent of the diff, the public base of the local
-           stack of the author: the tree of the author, unless it lacks parents
-           of the stack that landed since;
-        2. the default revision, ahead by every commit landed since.
+        1. the first public parent of the diff, with the merged parents it
+           lacks applied back: the tree of the author;
+        2. the same with only the parents known to have landed after it, when
+           some were uncertain: they may have been wrongly found missing;
+        3. the default revision, ahead by every commit landed since.
         """
         if self.use_latest_revision:
-            return [BaseAttempt("default revision", self.default_revision, False)]
+            return [BaseAttempt("default revision", self.default_revision, [], False)]
         patch = needed_stack[0]
         if self.has_revision(patch.base_revision):
-            return [BaseAttempt("base revision", patch.base_revision, False)]
+            return [BaseAttempt("base revision", patch.base_revision, [], False)]
 
         attempts = []
         first_public_parent = self.find_first_public_parent(patch)
         if first_public_parent:
-            attempts.append(
-                BaseAttempt("first public parent", first_public_parent, False)
+            restore, missing = self.merged_parents_to_restore(
+                build, patch, first_public_parent
             )
-        attempts.append(BaseAttempt("default revision", self.default_revision, True))
+            attempts.append(
+                BaseAttempt("first public parent", first_public_parent, restore, False)
+            )
+            if missing != restore:
+                attempts.append(
+                    BaseAttempt(
+                        "first public parent with the parents known to be missing",
+                        first_public_parent,
+                        missing,
+                        False,
+                    )
+                )
+        attempts.append(
+            BaseAttempt("default revision", self.default_revision, [], True)
+        )
         return attempts
 
     def find_first_public_parent(self, patch):
@@ -459,6 +500,81 @@ class GitRepository(BaseRepository):
         if self.has_revision(patch.first_public_parent):
             return patch.first_public_parent
         return None
+
+    @staticmethod
+    def merged_parents(build, patch):
+        """The patches below a patch in the stack of a build.
+
+        Only used when the base revision of the patch is missing: the search
+        for a known base revision went through them, so they are all merged.
+        """
+        return build.stack[: build.stack.index(patch)]
+
+    @staticmethod
+    def revision_trailer(patch):
+        """The ``Differential Revision`` trailer moz-phab adds to the commit
+        of a diff, which Lando keeps on the commit it lands"""
+        if not patch.commits:
+            return None
+        trailers = REVISION_TRAILER.findall(patch.commits[0].get("message") or "")
+        return trailers[-1] if trailers else None
+
+    def find_landed_commit(self, trailer, since=None, until=None):
+        """The most recent commit landed with a ``Differential Revision``
+        trailer (in case it was backed out and landed again), after `since`,
+        or up to `until` (the default revision) in the last
+        LANDED_PARENT_SEARCH_DAYS days"""
+        args = ["--format=%H", "--max-count=1", f"--grep=^{bre_escape(trailer)}$"]
+        if since:
+            args.append(f"{since}..{self.default_revision}")
+        else:
+            args += [
+                f"--since={LANDED_PARENT_SEARCH_DAYS} days ago",
+                until or self.default_revision,
+            ]
+        return self.repo.git.log(*args).strip() or None
+
+    def merged_parent_state(self, patch, base):
+        """Whether a patch merged upstream is in a base revision.
+
+        Decided by its landed commit when it carries a ``Differential
+        Revision`` trailer: missing when it landed after the base, present
+        when it landed before. Otherwise (no trailer, landed without it, or
+        before the search window), by the tree of the base: present when the
+        patch applies in reverse on it, else uncertain, as it also fails when
+        a file it touches changed again since: the full file contexts
+        moz-phab uploads make ``git apply`` match whole files.
+        """
+        trailer = self.revision_trailer(patch)
+        if trailer and self.find_landed_commit(trailer, since=base):
+            return PARENT_MISSING
+        if trailer and self.find_landed_commit(trailer, until=base):
+            return PARENT_PRESENT
+        if self.is_patch_applied(patch, base):
+            return PARENT_PRESENT
+        return PARENT_UNCERTAIN
+
+    def merged_parents_to_restore(self, build, patch, base):
+        """The merged parents of a patch to apply back on a base revision:
+        the ones it may lack, and the ones it is known to lack.
+
+        The first public parent can predate the parents of the stack that
+        landed since the author based their patches on them: those are skipped
+        as merged upstream, so without them the patches could fail to apply,
+        or apply but be tested without the code they depend on. Applied back
+        from their diff, they rebuild the tree of the author.
+        """
+        restore, missing = [], []
+        # Parents land in order: the first one found in the base revision
+        # shows the ones below it are there too
+        for parent in reversed(self.merged_parents(build, patch)):
+            state = self.merged_parent_state(parent, base)
+            if state == PARENT_PRESENT:
+                break
+            restore.insert(0, parent)
+            if state == PARENT_MISSING:
+                missing.insert(0, parent)
+        return restore, missing
 
     def update_index(self, revision, reload=False):
         """Detach HEAD at a revision and load its tree in the index, unless
@@ -520,7 +636,7 @@ class GitRepository(BaseRepository):
             return self.default_revision
 
         submitted = needed_stack[0].base_revision
-        attempts = self.base_attempts(needed_stack)
+        attempts = self.base_attempts(build, needed_stack)
         for index, attempt in enumerate(attempts):
             # Recorded before applying, so a stack that applies nowhere is
             # reported with the last base tried
@@ -534,14 +650,21 @@ class GitRepository(BaseRepository):
                     fallback=self.default_revision,
                 )
             logger.info(
-                f"Applying patches on the {attempt.name}", revision=attempt.base
+                f"Applying patches on the {attempt.name}",
+                revision=attempt.base,
+                restored=[patch.phid for patch in attempt.restore],
             )
             try:
-                parent = self.apply_patches(needed_stack, attempt.base)
+                # Restored merged parents count as base: they are tested on
+                # their own revisions, and the decision task only needs the
+                # changes of the stack
+                base = self.apply_patches(attempt.restore, attempt.base)
+                parent = self.apply_patches(needed_stack, base)
                 break
             except GitCommandError as e:
                 if index == len(attempts) - 1:
                     raise
+                # e.g. the parents were changed while landing
                 logger.info(
                     f"Patches do not apply on the {attempt.name}, trying the next base",
                     error=str(e),
@@ -549,7 +672,7 @@ class GitRepository(BaseRepository):
 
         # Resolved to a hash so the try_task_config.json can carry it even when
         # the base is a symbolic revision such as origin/main
-        self.base_commit = self.repo.commit(attempt.base).hexsha
+        self.base_commit = self.repo.commit(base).hexsha
         return parent
 
     @staticmethod
@@ -581,24 +704,44 @@ class GitRepository(BaseRepository):
             lines.append(line)
         return "\n".join(lines) + "\n"
 
+    @contextmanager
+    def patch_file(self, patch):
+        """Write a patch, normalized for `git apply`, to a temporary file and
+        yield its path"""
+        with tempfile.NamedTemporaryFile(
+            mode="w", suffix=".diff", delete=False
+        ) as patch_file:
+            patch_file.write(self.normalize_patch(patch.patch))
+            patch_path = patch_file.name
+        try:
+            yield patch_path
+        finally:
+            os.unlink(patch_path)
+
     def apply_patch(self, patch, message, commit, parent):
         """Apply a single unified diff on the index on top of `parent`,
         commit it and return the new commit hash."""
         name, email = self.get_author(commit)
         self.update_index(parent)
 
-        with tempfile.NamedTemporaryFile(
-            mode="w", suffix=".diff", delete=False
-        ) as patch_file:
-            patch_file.write(self.normalize_patch(patch.patch))
-            patch_path = patch_file.name
-
-        try:
+        with self.patch_file(patch) as patch_path:
             self.prefetch_patched_files(patch_path, parent)
             self.repo.git.apply("--cached", patch_path)
             return self.commit_index(message, name, email)
-        finally:
-            os.unlink(patch_path)
+
+    def is_patch_applied(self, patch, revision):
+        """Whether the changes of a patch are in a revision, i.e. the patch
+        applies in reverse on it"""
+        if not patch.patch or not patch.patch.strip():
+            return True
+        self.update_index(revision)
+        with self.patch_file(patch) as patch_path:
+            self.prefetch_patched_files(patch_path, revision)
+            try:
+                self.repo.git.apply("--cached", "--check", "--reverse", patch_path)
+                return True
+            except GitCommandError:
+                return False
 
     def commit_try_task_config(self, path, message, parent):
         """Commit the try_task_config.json file as the bot on top of `parent`
