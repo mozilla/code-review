@@ -94,17 +94,15 @@ class BaseRepository:
         commits applied by a previous build and pulling remote updates"""
         raise NotImplementedError
 
-    def apply_build(self, build):
-        """
-        Apply a stack of patches to the local repository
-        and commit them one by one
-        """
+    def select_stack(self, build) -> list[PhabricatorPatch]:
+        """Return the patches of a build that must be applied: from the top
+        down to the first one whose base revision is available, skipping the
+        ones already merged upstream. Empty when all of them are merged."""
         assert isinstance(build, PhabricatorBuild)
         assert len(build.stack) > 0, "No patches to apply"
         assert all(map(lambda p: isinstance(p, PhabricatorPatch), build.stack))
 
-        # Find the first unknown base revision
-        needed_stack = []
+        needed_stack: list[PhabricatorPatch] = []
         for patch in reversed(build.stack):
             # Skip already merged patches
             if patch.merged:
@@ -121,6 +119,14 @@ class BaseRepository:
                 logger.info(f"Stopping at revision {patch.base_revision}")
                 break
 
+        return needed_stack
+
+    def apply_build(self, build):
+        """
+        Apply a stack of patches to the local repository
+        and commit them one by one
+        """
+        needed_stack = self.select_stack(build)
         if not needed_stack:
             logger.info("All the patches are already applied")
             return self.default_revision
@@ -142,8 +148,12 @@ class BaseRepository:
         build.actual_base_revision = base
         logger.info("Applying patches on base revision", revision=base)
 
-        parent = base
-        for patch in needed_stack:
+        return self.apply_patches(needed_stack, base)
+
+    def apply_patches(self, patches, parent):
+        """Commit patches one by one on top of `parent`, each with the message
+        and author of its first commit, and return the last revision"""
+        for patch in patches:
             if patch.commits:
                 # Use the first commit only
                 commit = patch.commits[0]
@@ -157,7 +167,6 @@ class BaseRepository:
 
             logger.info("Applying patch", phid=patch.phid, message=message)
             parent = self.apply_patch(patch, message, commit, parent)
-
         return parent
 
     def add_try_commit(self, build, extra_parameters, parent):
