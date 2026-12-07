@@ -468,12 +468,20 @@ class Workflow:
             )
             return
 
-        # When the build is public, load patches from Phabricator
-        if not build.stack:
-            raise Exception("No stack of patches to apply.")
+        # Clone, or refresh the cached clone, while the stack of patches is
+        # loaded from Phabricator: a fresh worker otherwise spends a few
+        # minutes cloning after it, waiting for nothing
+        repository.clone_in_background()
+        try:
+            # When the build is public, load patches from Phabricator
+            stack = build.stack
+        finally:
+            # The clone is always collected, so that an error above never
+            # leaves the process waiting for the thread at exit
+            repository.wait_for_clone()
 
-        # We'll clone the required repository
-        repository.clone()
+        if not stack:
+            raise Exception("No stack of patches to apply.")
 
         parameters = {
             # The code review bot only consumes the results of the
