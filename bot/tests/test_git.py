@@ -800,6 +800,33 @@ def test_worker_pushes_from_a_partial_clone(tmpdir, PhabricatorMock):
     assert sorted(os.listdir(git_repo.dir)) == [".git", "try_task_config.json"]
 
 
+def test_has_revision_never_fetches_from_origin(tmpdir):
+    """On the partial clone, a base revision is only looked up locally: the
+    parent commits of a stack live on the author's machine and Git would
+    otherwise ask origin for every missing full hash. A commit origin holds
+    but the clone does not is reported missing until the next fetch."""
+    from git import Actor
+
+    origin, tip = make_partial_origin(tmpdir)
+    git_repo = make_partial_repository(tmpdir, origin, str(tmpdir.mkdir("try.git")))
+    git_repo.clone()
+    assert git_repo.has_revision(tip) is True
+
+    actor = Actor("test", "test")
+    with open(os.path.join(origin.working_dir, "README.md"), "w") as f:
+        f.write("Hello World v3\n")
+    origin.index.add(["README.md"])
+    newer = origin.index.commit("Readme v3", author=actor, committer=actor).hexsha
+
+    assert git_repo.has_revision(newer) is False
+    assert git_repo.has_revision(newer[:12]) is False
+    assert git_repo.has_revision("deadbeef" * 5) is False
+    assert newer not in git_repo.repo.git.rev_list("--all").splitlines()
+
+    git_repo.clean()
+    assert git_repo.has_revision(newer) is True
+
+
 def test_worker_pushes_without_fetching_the_base_files(tmpdir, PhabricatorMock):
     """When the try repository holds the base revision, as GitHub's fork of
     Firefox does, the push carries the new commits only and no file content
