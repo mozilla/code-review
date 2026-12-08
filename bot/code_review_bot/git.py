@@ -508,13 +508,16 @@ class GitRepository(BaseRepository):
 
         Some Phabricator/Mercurial raw diffs append a "Weekday Mon DD ..." timestamp
         to the header filenames; ``git apply`` would treat it as part of the filename.
+
+        Only a newline ends a line here: a carriage return or a form feed inside
+        a hunk is part of the patched file and must reach ``git apply`` as is.
         """
-        lines = []
-        for line in patch.splitlines():
+        lines = patch.split("\n")
+        for index, line in enumerate(lines):
             if line.startswith("--- ") or line.startswith("+++ "):
-                line = DIFF_HEADER_TIMESTAMP.sub("", line)
-            lines.append(line)
-        return "\n".join(lines) + "\n"
+                lines[index] = DIFF_HEADER_TIMESTAMP.sub("", line)
+        normalized = "\n".join(lines)
+        return normalized if normalized.endswith("\n") else normalized + "\n"
 
     def apply_patch(self, patch, message, commit, parent):
         """Apply a single unified diff on the index on top of `parent`,
