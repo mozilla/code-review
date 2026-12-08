@@ -121,6 +121,7 @@ def test_mail(
             "publishable": 3,
             "publishable_paths": ["/path/to/file"],
             "nb_build_errors": 2,
+            "nb_test_failures": 0,
             "nb_defects": 1,
             "nb_warnings": 3,
             "nb_errors": 2,

@@ -54,6 +54,7 @@ from code_review_bot.tasks.coverage import ZeroCoverageTask
 from code_review_bot.tasks.default import DefaultTask
 from code_review_bot.tasks.docupload import DocUploadTask
 from code_review_bot.tasks.lint import MozLintTask
+from code_review_bot.tasks.test import TestIssue, TestTask
 from code_review_bot.tasks.tgdiff import TaskGraphDiffTask
 from code_review_bot.vcs import BaseRepository, BaseWorker
 
@@ -1190,8 +1191,16 @@ class Workflow:
             with ThreadPoolExecutor(
                 max_workers=settings.taskcluster_parallel_requests
             ) as executor:
+                test_issues = {}
                 for task_issues in executor.map(_analyze_task, analysis_tasks):
-                    issues += task_issues
+                    for issue in task_issues:
+                        if isinstance(issue, TestIssue):
+                            known = test_issues.get(issue.key)
+                            if known is not None:
+                                known.add_task(issue.analyzer)
+                                continue
+                            test_issues[issue.key] = issue
+                        issues.append(issue)
 
         except Exception as e:
             logger.warn(
@@ -1231,6 +1240,8 @@ class Workflow:
             return TaskGraphDiffTask(task_id, task_status)
         elif name.startswith("build-") and not name.startswith("build-docker-image-"):
             return BuildTask(task_id, task_status)
+        elif name.startswith("test-"):
+            return TestTask(task_id, task_status)
         elif DefaultTask.matches(task_id):
             return DefaultTask(task_id, task_status)
 

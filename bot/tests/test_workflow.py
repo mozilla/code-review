@@ -3,6 +3,7 @@
 # file, You can obtain one at http://mozilla.org/MPL/2.0/.
 
 import base64
+import json
 from datetime import datetime
 from unittest import mock
 from urllib.parse import unquote_plus
@@ -16,6 +17,7 @@ from code_review_bot import Level
 from code_review_bot.analysis import AnalysisMode
 from code_review_bot.config import Settings, TaskCluster
 from code_review_bot.revisions import PhabricatorRevision
+from code_review_bot.tasks import test as test_tasks
 from code_review_bot.tasks.build import BuildIssue, BuildTask
 from code_review_bot.tasks.clang_format import ClangFormatIssue, ClangFormatTask
 from code_review_bot.tasks.clang_tidy import ClangTidyTask
@@ -49,6 +51,8 @@ from code_review_bot.tasks.tgdiff import TaskGraphDiffTask
         ("build-linux64/opt", BuildTask, True),
         ("build-docker-image-debian12-base", None, False),
         ("build-docker-image-debian12-base", None, True),
+        ("test-linux2404-64/opt-mochitest-plain-1", test_tasks.TestTask, False),
+        ("test-linux2404-64/opt-mochitest-plain-1", test_tasks.TestTask, True),
     ],
 )
 def test_build_task(
@@ -265,6 +269,89 @@ def test_find_build_test_issues_exception(mock_workflow, mock_revision):
 
     assert issues == []
     assert [task.id for task in task_failures] == ["exception-build"]
+
+
+def test_find_build_test_issues_tests(mock_workflow, mock_revision):
+    def errorsummary(*tests):
+        return "\n".join(
+            json.dumps(
+                {
+                    "action": "test_result",
+                    "test": test,
+                    "status": "FAIL",
+                    "expected": "PASS",
+                    "message": "broken",
+                }
+            )
+            for test in tests
+        )
+
+    errorsummary_name = "public/test_info/mochitest-plain_errorsummary.log"
+    mock_workflow.setup_mock_tasks(
+        with_build_test_ending(
+            {
+                "linux-build": {
+                    "name": "build-linux64/opt",
+                    "state": "failed",
+                },
+                "linux-test": {
+                    "name": "test-linux2404-64/opt-mochitest-plain-1",
+                    "state": "failed",
+                    "artifacts": {errorsummary_name: errorsummary("a.html", "b.html")},
+                },
+                "windows-test": {
+                    "name": "test-windows11-64-25h2/opt-mochitest-plain-1",
+                    "state": "failed",
+                    "artifacts": {errorsummary_name: errorsummary("a.html")},
+                },
+                "android-test": {
+                    "name": "test-android-em-14-x86_64/opt-geckoview-mochitest-plain-1",
+                    "state": "failed",
+                    "artifacts": {
+                        "public/logs/live_backing.log": "Automation Error: emulator died"
+                    },
+                },
+                "passed-test": {
+                    "name": "test-linux2404-64/debug-mochitest-plain-1",
+                    "state": "completed",
+                },
+                "exception-test": {
+                    "name": "test-windows11-64-25h2/debug-mochitest-plain-1",
+                    "state": "exception",
+                },
+            }
+        )
+    )
+
+    with mock.patch(
+        "code_review_bot.workflow.DefaultTask.matches",
+        side_effect=AssertionError("test tasks must not be matched as default tasks"),
+    ):
+        issues, task_failures, _, _ = find_build_test_issues(
+            mock_workflow, mock_revision
+        )
+
+    build_issue, *issues = issues
+    assert isinstance(build_issue, BuildIssue)
+    assert build_issue.display_name == "build-linux64/opt"
+    assert all(isinstance(issue, test_tasks.TestIssue) for issue in issues)
+    assert [
+        (issue.display_name, sorted(task.id for task in issue.tasks), issue.error_lines)
+        for issue in issues
+    ] == [
+        (
+            "a.html",
+            ["linux-test", "windows-test"],
+            ["TEST-UNEXPECTED-FAIL | a.html | broken"],
+        ),
+        ("b.html", ["linux-test"], ["TEST-UNEXPECTED-FAIL | b.html | broken"]),
+        (
+            "test-android-em-14-x86_64/opt-geckoview-mochitest-plain-1",
+            ["android-test"],
+            ["Automation Error: emulator died"],
+        ),
+    ]
+    assert [task.id for task in task_failures] == ["exception-test"]
 
 
 def test_load_task_group_all_pages(mock_workflow):
