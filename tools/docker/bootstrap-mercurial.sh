@@ -1,5 +1,5 @@
 #!/bin/bash -ex
-MERCURIAL_VERSION="7.2.2"
+MERCURIAL_VERSION="7.2.6"
 VERSION_CONTROL_TOOLS_REV="6bf453c1aecd9bd8934a4c8a2b0d9a299bf96e17"
 
 # Check source hgrc is available
