@@ -71,6 +71,28 @@ class BaseRepository:
         applied against"""
         raise NotImplementedError
 
+    def base_candidates(self, needed_stack: list[PhabricatorPatch]) -> list[str]:
+        """Return the revisions the stack may be applied on, best first.
+
+        The newest diff of the stack records the public commit the author
+        last rebased on, as its first public parent. moz-phab does not upload
+        the diffs of a rebased stack that still apply on it, so the base
+        revision of the bottom patch may be older, and the newer diffs may
+        not apply on it. The bottom patch's base revision and first public
+        parent are the fallbacks.
+        """
+        newest = max(needed_stack, key=lambda patch: int(patch.id))
+        bottom = needed_stack[0]
+        candidates = []
+        for revision in (
+            newest.first_public_parent,
+            bottom.base_revision,
+            bottom.first_public_parent,
+        ):
+            if revision and revision not in candidates:
+                candidates.append(revision)
+        return candidates
+
     def apply_patch(self, patch: PhabricatorPatch, message, commit, parent):
         """Apply a single patch on the local checkout and commit it,
         using the author from the Phabricator commit data"""
@@ -94,17 +116,16 @@ class BaseRepository:
         commits applied by a previous build and pulling remote updates"""
         raise NotImplementedError
 
-    def apply_build(self, build):
-        """
-        Apply a stack of patches to the local repository
-        and commit them one by one
-        """
+    def select_stack(self, build) -> list[PhabricatorPatch]:
+        """Return the patches of a build that must be applied: from the top
+        down to the first one whose base revision is available, skipping the
+        ones already merged upstream. Empty when all of them are merged."""
         assert isinstance(build, PhabricatorBuild)
         assert len(build.stack) > 0, "No patches to apply"
         assert all(map(lambda p: isinstance(p, PhabricatorPatch), build.stack))
 
         # Find the first unknown base revision
-        needed_stack = []
+        needed_stack: list[PhabricatorPatch] = []
         for patch in reversed(build.stack):
             # Skip already merged patches
             if patch.merged:
@@ -121,6 +142,14 @@ class BaseRepository:
                 logger.info(f"Stopping at revision {patch.base_revision}")
                 break
 
+        return needed_stack
+
+    def apply_build(self, build):
+        """
+        Apply a stack of patches to the local repository
+        and commit them one by one
+        """
+        needed_stack = self.select_stack(build)
         if not needed_stack:
             logger.info("All the patches are already applied")
             return self.default_revision
@@ -142,8 +171,12 @@ class BaseRepository:
         build.actual_base_revision = base
         logger.info("Applying patches on base revision", revision=base)
 
-        parent = base
-        for patch in needed_stack:
+        return self.apply_patches(needed_stack, base)
+
+    def apply_patches(self, patches: list[PhabricatorPatch], parent):
+        """Commit patches one by one on top of `parent`, each with the message
+        and author of its first commit, and return the last commit"""
+        for patch in patches:
             if patch.commits:
                 # Use the first commit only
                 commit = patch.commits[0]
@@ -157,7 +190,6 @@ class BaseRepository:
 
             logger.info("Applying patch", phid=patch.phid, message=message)
             parent = self.apply_patch(patch, message, commit, parent)
-
         return parent
 
     def add_try_commit(self, build, extra_parameters, parent):
