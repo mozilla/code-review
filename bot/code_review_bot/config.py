@@ -30,7 +30,7 @@ TaskCluster = collections.namedtuple(
 )
 RepositoryConf = collections.namedtuple(
     "RepositoryConf",
-    "name, try_name, url, try_url, decision_env_prefix, ssh_user, repo_type, head_branch, git_rollout",
+    "name, try_name, url, try_url, decision_env_prefix, ssh_user, repo_type, head_branch, git_rollout, tests_rollout",
     # repo_type is optional and defaults to Mercurial so existing repository
     # secrets keep working; set it to "git" to push to a Git remote instead.
     # head_branch is optional and only used by Git repositories: a branch
@@ -40,7 +40,7 @@ RepositoryConf = collections.namedtuple(
     # with the name of a Git repository of the same list under "repository",
     # the Phabricator "usernames" whose revisions are routed to it and a
     # "percentage" (0-100) of the other revisions routed to it as well.
-    defaults=("hg", None, None),
+    defaults=("hg", None, None, None),
 )
 
 
@@ -100,6 +100,8 @@ class Settings:
         # Users whose revisions are routed to a Git repository during a rollout
         # Indexed by repository name, then by their Phabricator ID
         self.git_rollout_users = {}
+
+        self.tests_rollout_users = {}
 
         # Always cleanup at the end of the execution
         atexit.register(self.cleanup)
@@ -219,6 +221,10 @@ class Settings:
                 target is not None and target.repo_type == "git"
             ), f"git_rollout of repository {repo.name} must name a known Git repository"
 
+        self.tests_rollout_users = {}
+        for repo in self.repositories:
+            self.validate_rollout(repo, "tests_rollout")
+
         # Save prefixes for decision environment variables
         self.decision_env_prefixes = [
             repo.decision_env_prefix for repo in self.repositories
@@ -309,6 +315,28 @@ class Settings:
         self.git_rollout_users = self.load_rollout_users(
             phabricator_api, "git_rollout", "Users routed to Git"
         )
+
+    def load_tests_rollout_users(self, phabricator_api):
+        self.tests_rollout_users = self.load_rollout_users(
+            phabricator_api, "tests_rollout", "Users running tests"
+        )
+
+    def tests_enabled(self, repository, author_phid, revision_id):
+        reason = self.rollout_reason(
+            repository.tests_rollout,
+            self.tests_rollout_users.get(repository.name, {}),
+            author_phid,
+            revision_id,
+        )
+        if reason is None:
+            return False
+        logger.info(
+            "Running tests on the revision",
+            repository=repository.name,
+            revision=revision_id,
+            reason=reason,
+        )
+        return True
 
     def git_rollout_repository(self, repository, author_phid, revision_id):
         """

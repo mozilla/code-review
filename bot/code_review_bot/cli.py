@@ -180,6 +180,7 @@ def main():
 
     # And the users routed to Git by a repository rollout
     settings.load_git_rollout_users(phabricator_api)
+    settings.load_tests_rollout_users(phabricator_api)
 
     # Run workflow according to source
     w = Workflow(

@@ -120,6 +120,25 @@ common:
         # the same backend for all its diffs
         percentage: 0
 
+      # (Optional) Gradual rollout of the tests bugbug selects on the try pushes
+      # of this repository: the revisions selected below are pushed with the
+      # `bugbug` test manifest loader and a very high confidence bugbug
+      # optimization strategy, so they run those tests and the build-test
+      # analysis reports their failures, as warnings. A revision routed to Git
+      # by git_rollout uses the tests_rollout of the Git repository.
+      # The decision task of a patch based on a revision without that strategy
+      # (before 2026-11-27) fails, and a patch based on a revision without the
+      # taskgraph support for these tests runs without them.
+      tests_rollout:
+        # Phabricator usernames whose revisions always run the tests
+        usernames:
+          - someone
+
+        # (Optional) Share of the other revisions running the tests, from 0
+        # (default) to 100, picked from the revision id so a revision runs them
+        # (or not) for all its diffs
+        percentage: 0
+
 # This main section is only used by the bot project
 bot:
   # The list of reporter classes used to publish issues
