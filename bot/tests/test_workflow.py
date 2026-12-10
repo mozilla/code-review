@@ -1134,13 +1134,16 @@ def test_cancel_previous_abort_failure(mock_config, mock_workflow, monkeypatch):
     ]
 
 
-@pytest.mark.parametrize("status_code, warned", [(409, False), (500, True)])
+@pytest.mark.parametrize(
+    "status_code, warned, cancelled_groups",
+    [(404, False, []), (409, False, ["decisionTask"]), (500, True, ["decisionTask"])],
+)
 def test_previous_publication_task_cancellation_failure(
-    mock_config, mock_workflow, monkeypatch, status_code, warned
+    mock_config, mock_workflow, monkeypatch, status_code, warned, cancelled_groups
 ):
     """
-    Failing to cancel a publication task past its deadline should not be
-    reported
+    Failing to cancel a publication task that expired or is past its deadline
+    should not be reported and, when expired, should leave their try pushes alone
     """
     monkeypatch.setattr(
         mock_config, "taskcluster", TaskCluster("/tmp/dummy", "currentTask", 0, False)
@@ -1176,7 +1179,7 @@ def test_previous_publication_task_cancellation_failure(
         )
         is warned
     )
-    assert mock_workflow.queue_service.cancelled_groups == ["decisionTask"]
+    assert mock_workflow.queue_service.cancelled_groups == cancelled_groups
 
 
 def test_cancel_previous_publication_tasks_failure(

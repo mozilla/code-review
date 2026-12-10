@@ -700,10 +700,13 @@ class Workflow:
                 self.queue_service.cancelTask(task_id)
                 logger.info("Cancelled a previous publication task", task=task_id)
             except Exception as e:
-                is_past_deadline = (
-                    isinstance(e, TaskclusterRestFailure) and e.status_code == 409
+                status_code = (
+                    e.status_code if isinstance(e, TaskclusterRestFailure) else None
                 )
-                if not is_past_deadline:
+                # 404 if the task is expired along with its log. 409 if it's past its deadline
+                if status_code == 404:
+                    continue
+                if status_code != 409:
                     logger.warn(
                         "Failed to cancel a previous publication task",
                         task=task_id,
