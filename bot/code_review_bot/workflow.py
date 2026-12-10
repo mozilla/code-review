@@ -18,6 +18,7 @@ from libmozdata.phabricator import (
     UnitResult,
     UnitResultState,
 )
+from taskcluster.exceptions import TaskclusterFailure
 from taskcluster.utils import stringDate
 
 from code_review_bot import Level, stats
@@ -952,15 +953,22 @@ class Workflow:
         ]
 
         # Index for all required namespaces
-        for namespace in full_namespaces:
-            self.index_service.insertTask(
-                namespace,
-                {
-                    "taskId": settings.taskcluster.task_id,
-                    "rank": 0,
-                    "data": payload,
-                    "expires": stringDate(now + timedelta(days=TASKCLUSTER_INDEX_TTL)),
-                },
+        try:
+            for namespace in full_namespaces:
+                self.index_service.insertTask(
+                    namespace,
+                    {
+                        "taskId": settings.taskcluster.task_id,
+                        "rank": 0,
+                        "data": payload,
+                        "expires": stringDate(
+                            now + timedelta(days=TASKCLUSTER_INDEX_TTL)
+                        ),
+                    },
+                )
+        except TaskclusterFailure:
+            logger.exception(
+                "Failed to index task", namespace=namespace, state=payload["state"]
             )
 
     def find_previous_issues(self, revision, issues, base_rev_changeset=None):

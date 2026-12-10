@@ -4,6 +4,8 @@
 
 from unittest import mock
 
+from taskcluster.exceptions import TaskclusterRestFailure
+
 from code_review_bot.config import TaskCluster
 from code_review_bot.revisions import PhabricatorRevision, Revision
 
@@ -417,3 +419,21 @@ def test_github_index(
         "monitoring_restart": False,
     }
     assert all([c[0][1]["data"] == payload for c in calls])
+
+
+def test_taskcluster_index_failure(mock_config, mock_workflow, monkeypatch):
+    monkeypatch.setattr(
+        mock_config, "taskcluster", TaskCluster("/tmp/dummy", "12345deadbeef", 0, False)
+    )
+    mock_workflow.index_service = mock.Mock()
+    mock_workflow.index_service.insertTask.side_effect = TaskclusterRestFailure(
+        "Not Acceptable", superExc=None, status_code=406
+    )
+    rev = MockPhabricatorRevision(
+        namespaces=["mock.1234"],
+        details={"id": "1234", "state": "done"},
+        repository="test-repo",
+    )
+
+    mock_workflow.index(rev)
+    assert mock_workflow.index_service.insertTask.call_count == 1
