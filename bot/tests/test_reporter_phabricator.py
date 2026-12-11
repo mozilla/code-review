@@ -173,7 +173,7 @@ You can view these defects in the Diff Detail section of [Phabricator diff 42](h
 """
 
 VALID_TASK_FAILURES_MESSAGE = """
-The analysis task [mock-clang-tidy](https://treeherder.mozilla.org/#/jobs?repo=try&revision=deadc0ffee&selectedTaskRun=ab3NrysvSZyEwsOHL2MZfw-0) failed, but we could not detect any defect.
+The analysis task [mock-clang-tidy](https://treeherder.mozilla.org/#/jobs?repo=try&revision=deadc0ffee&selectedTaskRun=ab3NrysvSZyEwsOHL2MZfw.0) failed, but we could not detect any defect.
 Please check this task manually.
 
 

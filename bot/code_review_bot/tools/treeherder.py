@@ -13,6 +13,6 @@ def get_job_url(repository, revision, task_id=None, run_id=None, **params):
     params.update({"repo": repository, "revision": revision})
 
     if task_id is not None and run_id is not None:
-        params["selectedTaskRun"] = f"{task_id}-{run_id}"
+        params["selectedTaskRun"] = f"{task_id}.{run_id}"
 
     return f"{JOBS_URL}?{urlencode(params)}"
