@@ -4,6 +4,7 @@
 import base64
 import json
 import os.path
+import threading
 from pathlib import Path
 from unittest.mock import MagicMock
 
@@ -1075,3 +1076,79 @@ def test_git_clone_reuses_a_full_checkout(tmpdir, monkeypatch):
     # The pushed commit came from the try repository, as a partial fetch
     assert repo.git.config("remote.try.promisor") == "true"
     assert repo.git.rev_list("--count", first) == "1"
+
+
+def test_clone_in_background_is_collected_once(tmpdir, monkeypatch):
+    """A clone started in the background is waited for, never run twice;
+    without one, waiting clones in the foreground."""
+    from conftest import build_git_repository
+
+    origin = build_git_repository(tmpdir, "origin-repo")
+    config = {
+        "name": "background-test",
+        "url": serve_partial_clones(origin),
+        "try_url": str(tmpdir.mkdir("background-test-try.git").realpath()),
+        "default_revision": origin.active_branch.name,
+    }
+    git_repo = GitRepository(config, str(tmpdir.realpath()))
+    clones = []
+    real_clone = GitRepository.clone
+
+    def counted_clone(self):
+        clones.append(threading.current_thread().name)
+        real_clone(self)
+
+    monkeypatch.setattr(GitRepository, "clone", counted_clone)
+
+    git_repo.clone_in_background()
+    git_repo.wait_for_clone()
+
+    assert clones == ["clone-background-test"]
+    assert git_repo.repo.head.commit.hexsha == origin.head.commit.hexsha
+    assert git_repo._clone_thread is None
+
+    git_repo.wait_for_clone()
+    assert clones == ["clone-background-test", "MainThread"]
+
+
+def test_wait_for_clone_raises_a_failed_background_clone(tmpdir, monkeypatch):
+    """A failure on the background thread, whatever its type, reaches the
+    caller of wait_for_clone() and is not retried."""
+    from conftest import build_git_repository
+
+    origin = build_git_repository(tmpdir, "origin-repo")
+    config = {
+        "name": "background-test",
+        "url": serve_partial_clones(origin),
+        "try_url": str(tmpdir.mkdir("background-test-try.git").realpath()),
+        "default_revision": origin.active_branch.name,
+    }
+    git_repo = GitRepository(config, str(tmpdir.realpath()))
+    attempts = []
+
+    def failing_clone(self):
+        attempts.append(threading.current_thread().name)
+        raise GitCommandError("git clone", 128, b"network down")
+
+    monkeypatch.setattr(GitRepository, "clone", failing_clone)
+    git_repo.clone_in_background()
+    with pytest.raises(GitCommandError, match="network down"):
+        git_repo.wait_for_clone()
+
+    assert attempts == ["clone-background-test"]
+    assert git_repo._clone_thread is None
+    assert git_repo._clone_error is None
+
+    class Interrupted(BaseException):
+        pass
+
+    def interrupted_clone(self):
+        attempts.append(threading.current_thread().name)
+        raise Interrupted()
+
+    monkeypatch.setattr(GitRepository, "clone", interrupted_clone)
+    git_repo.clone_in_background()
+    with pytest.raises(Interrupted):
+        git_repo.wait_for_clone()
+
+    assert attempts == ["clone-background-test", "clone-background-test"]

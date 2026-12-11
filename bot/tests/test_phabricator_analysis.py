@@ -845,3 +845,99 @@ def test_publish_analysis_lando_git_failure():
         51,
         42,
     )
+
+
+def test_start_analysis_clones_while_loading_the_stack(
+    mock_phabricator, mock_workflow, mock_config, tmpdir, monkeypatch
+):
+    """The clone starts before the stack of patches is loaded from Phabricator
+    and is waited for before the patches are applied."""
+    from code_review_bot import workflow as workflow_module
+
+    monkeypatch.setattr(mock_config, "git_cache", tmpdir)
+    monkeypatch.setattr(
+        mock_config, "github", {"app_id": 12345, "app_privkey": "AppPrivateKey"}
+    )
+    monkeypatch.setattr(
+        mock_config,
+        "repositories",
+        [conf._replace(repo_type="git") for conf in mock_config.repositories],
+    )
+    monkeypatch.setattr(PhabricatorActions, "is_expired_build", lambda _, build: False)
+
+    git_repo, git_worker = mock.MagicMock(), mock.MagicMock()
+    monkeypatch.setattr(workflow_module, "GitRepository", git_repo)
+    monkeypatch.setattr(workflow_module, "GitWorker", git_worker)
+    git_worker.return_value.run.return_value = ("success", mock.MagicMock(), {})
+    mock_workflow.update_build = False
+
+    repository = git_repo.return_value
+    seen = {}
+    real_stack = workflow_module.PhabricatorRevisionBuild.stack.func
+
+    def stack(self):
+        seen["started"] = repository.clone_in_background.called
+        seen["waited"] = repository.wait_for_clone.called
+        return real_stack(self)
+
+    monkeypatch.setattr(
+        workflow_module.PhabricatorRevisionBuild, "stack", property(stack)
+    )
+
+    with mock_phabricator as api:
+        mock_workflow.phabricator = api
+        revision = PhabricatorRevision.from_phabricator_trigger(
+            build_target_phid="PHID-HMBT-test",
+            phabricator=api,
+        )
+        mock_workflow.start_analysis(revision)
+
+    assert seen == {"started": True, "waited": False}
+    repository.wait_for_clone.assert_called_once()
+    repository.clone.assert_not_called()
+    assert git_worker.return_value.run.called
+
+
+def test_start_analysis_waits_for_the_clone_when_the_stack_fails(
+    mock_phabricator, mock_workflow, mock_config, tmpdir, monkeypatch
+):
+    """The background clone is collected even when loading the stack of
+    patches raises, so that the thread never outlives the analysis."""
+    from code_review_bot import workflow as workflow_module
+
+    monkeypatch.setattr(mock_config, "git_cache", tmpdir)
+    monkeypatch.setattr(
+        mock_config, "github", {"app_id": 12345, "app_privkey": "AppPrivateKey"}
+    )
+    monkeypatch.setattr(
+        mock_config,
+        "repositories",
+        [conf._replace(repo_type="git") for conf in mock_config.repositories],
+    )
+    monkeypatch.setattr(PhabricatorActions, "is_expired_build", lambda _, build: False)
+
+    git_repo, git_worker = mock.MagicMock(), mock.MagicMock()
+    monkeypatch.setattr(workflow_module, "GitRepository", git_repo)
+    monkeypatch.setattr(workflow_module, "GitWorker", git_worker)
+    mock_workflow.update_build = False
+
+    def stack(self):
+        raise ValueError("Phabricator is down")
+
+    monkeypatch.setattr(
+        workflow_module.PhabricatorRevisionBuild, "stack", property(stack)
+    )
+
+    repository = git_repo.return_value
+    with mock_phabricator as api:
+        mock_workflow.phabricator = api
+        revision = PhabricatorRevision.from_phabricator_trigger(
+            build_target_phid="PHID-HMBT-test",
+            phabricator=api,
+        )
+        with pytest.raises(ValueError, match="Phabricator is down"):
+            mock_workflow.start_analysis(revision)
+
+    repository.clone_in_background.assert_called_once()
+    repository.wait_for_clone.assert_called_once()
+    git_worker.return_value.run.assert_not_called()

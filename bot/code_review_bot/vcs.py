@@ -4,6 +4,7 @@
 
 import json
 import os
+import threading
 import time
 
 import rs_parsepatch
@@ -53,6 +54,8 @@ class BaseRepository:
         self.use_latest_revision = config.get("use_latest_revision", False)
 
         self._repo = None
+        self._clone_thread = None
+        self._clone_error = None
 
     def __str__(self):
         return self.name
@@ -61,6 +64,35 @@ class BaseRepository:
         """Clone the repository in the local cache directory, or refresh an
         existing clone, so that a stack of patches can be applied on it"""
         raise NotImplementedError
+
+    def clone_in_background(self):
+        """Run clone() on a thread, so that it overlaps the Phabricator calls
+        loading the stack of patches; wait_for_clone() collects it."""
+        self._clone_error = None
+        self._clone_thread = threading.Thread(
+            target=self._clone_quietly, name=f"clone-{self.name}"
+        )
+        self._clone_thread.start()
+
+    def _clone_quietly(self):
+        try:
+            self.clone()
+        except BaseException as e:
+            # Recorded for wait_for_clone(), which raises it on the main thread
+            logger.warning("Background clone failed", repo=self.name, error=str(e))
+            self._clone_error = e
+
+    def wait_for_clone(self):
+        """Wait for the background clone when one was started, and raise its
+        error; clone in the foreground when none was started."""
+        thread, self._clone_thread = self._clone_thread, None
+        if thread is None:
+            self.clone()
+            return
+        thread.join()
+        error, self._clone_error = self._clone_error, None
+        if error is not None:
+            raise error
 
     def has_revision(self, revision):
         """Check if a revision is directly available in the local repository"""
