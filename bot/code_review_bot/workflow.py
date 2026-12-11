@@ -18,7 +18,7 @@ from libmozdata.phabricator import (
     UnitResult,
     UnitResultState,
 )
-from taskcluster.exceptions import TaskclusterFailure
+from taskcluster.exceptions import TaskclusterFailure, TaskclusterRestFailure
 from taskcluster.utils import stringDate
 
 from code_review_bot import Level, stats
@@ -700,11 +700,18 @@ class Workflow:
                 self.queue_service.cancelTask(task_id)
                 logger.info("Cancelled a previous publication task", task=task_id)
             except Exception as e:
-                logger.warn(
-                    "Failed to cancel a previous publication task",
-                    task=task_id,
-                    error=str(e),
+                status_code = (
+                    e.status_code if isinstance(e, TaskclusterRestFailure) else None
                 )
+                # 404 if the task is expired along with its log. 409 if it's past its deadline
+                if status_code == 404:
+                    continue
+                if status_code != 409:
+                    logger.warn(
+                        "Failed to cancel a previous publication task",
+                        task=task_id,
+                        error=str(e),
+                    )
 
             # No need to check whether or not anything is active in the group;
             # cancelling is idempotent.

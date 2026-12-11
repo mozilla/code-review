@@ -11,6 +11,7 @@ import pytest
 import responses
 from libmozdata.phabricator import BuildState, ConduitError, UnitResultState
 from structlog.testing import capture_logs
+from taskcluster.exceptions import TaskclusterRestFailure
 
 from code_review_bot import Level
 from code_review_bot.analysis import AnalysisMode
@@ -1131,6 +1132,54 @@ def test_cancel_previous_abort_failure(mock_config, mock_workflow, monkeypatch):
     assert abort_calls(mock_workflow.phabricator) == [
         {"receiver": "PHID-HMBB-old", "type": "abort"}
     ]
+
+
+@pytest.mark.parametrize(
+    "status_code, warned, cancelled_groups",
+    [(404, False, []), (409, False, ["decisionTask"]), (500, True, ["decisionTask"])],
+)
+def test_previous_publication_task_cancellation_failure(
+    mock_config, mock_workflow, monkeypatch, status_code, warned, cancelled_groups
+):
+    """
+    Failing to cancel a publication task that expired or is past its deadline
+    should not be reported and, when expired, should leave their try pushes alone
+    """
+    monkeypatch.setattr(
+        mock_config, "taskcluster", TaskCluster("/tmp/dummy", "currentTask", 0, False)
+    )
+    mock_workflow.phabricator = mock_harbormaster(
+        {
+            "PHID-FILE-old-body": ("PHID-HMBT-old", '{"taskId": "oldPublicationTask"}'),
+        }
+    )
+    mock_workflow.queue_service.session.add(
+        "get",
+        "http://tc.test/oldPublicationTask/artifacts/public/logs/live_backing.log",
+        TREEHERDER_LOG,
+    )
+    mock_workflow.index_service.configure({"decisionTask": {"route": DECISION_ROUTE}})
+    mock_workflow.queue_service.cancelTask = mock.Mock(
+        side_effect=TaskclusterRestFailure("Boom", None, status_code=status_code)
+    )
+
+    revision = mock.MagicMock(spec=PhabricatorRevision)
+    revision.phabricator_phid = "PHID-DREV-1"
+    revision.diff_phid = "PHID-DIFF-current"
+    revision.diff_id = CURRENT_DIFF_ID
+    revision.build_target_phid = "PHID-HMBT-current"
+
+    with capture_logs() as logs:
+        mock_workflow.cancel_previous(revision)
+
+    assert (
+        any(
+            log["event"] == "Failed to cancel a previous publication task"
+            for log in logs
+        )
+        is warned
+    )
+    assert mock_workflow.queue_service.cancelled_groups == cancelled_groups
 
 
 def test_cancel_previous_publication_tasks_failure(
