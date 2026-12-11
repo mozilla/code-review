@@ -205,6 +205,9 @@ class BaseIssue(abc.ABC):
         """
         raise NotImplementedError
 
+    def is_test_failure(self) -> bool:
+        return False
+
     @abc.abstractmethod
     def as_phabricator_issue(self):
         raise NotImplementedError

@@ -15,9 +15,11 @@ from code_review_bot.analysis import AnalysisMode
 from code_review_bot.report.github import GithubReporter
 from code_review_bot.revisions import GithubRevision, Revision
 from code_review_bot.sources.github import GITHUB_COMMENT_LIMIT
+from code_review_bot.tasks import test as test_tasks
 from code_review_bot.tasks.build import BuildIssue, BuildTask
 from code_review_bot.tasks.clang_tidy import ClangTidyIssue, ClangTidyTask
 from code_review_bot.tasks.coverage import CoverageIssue, ZeroCoverageTask
+from code_review_bot.tasks.test import intermittent_note
 
 
 def test_github_review(
@@ -322,6 +324,56 @@ def test_github_build_test_review(
         "commit_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "event": "REQUEST_CHANGES",
     }
+
+
+def test_github_build_test_review_test_failures(
+    mock_github,
+    mock_config,
+    phab,
+    mock_github_decision_task,
+    mock_task,
+    mock_backend_secret,
+):
+    reporter, revision = _build_test_reporter_and_revision(mock_github_decision_task)
+    name = "test-linux2404-64/opt-mochitest-plain-1"
+    test_issue = test_tasks.TestIssue(
+        mock_task(test_tasks.TestTask, name),
+        revision,
+        ("test", "a.html"),
+        "a.html",
+        ["TEST-UNEXPECTED-FAIL | a.html | broken"],
+    )
+
+    reporter.publish([test_issue], revision, [], [], [], AnalysisMode.BuildTest)
+
+    body = json.loads(responses.calls[-1].request.body)
+    body.pop("event")
+    assert body == {
+        "body": "\n".join(
+            [
+                "1 build or test issue has been found in this revision.",
+                intermittent_note(revision),
+                f"* `a.html` failed on [{name}](https://firefox-ci-tc.services.mozilla.com/tasks/{name}-ID) ([log link](https://firefox-ci-tc.services.mozilla.com/api/queue/v1/task/{name}-ID/runs/0/artifacts/public/logs/live_backing.log))",
+                "\n<details>\n<summary>1 error line from the log</summary>\n\n"
+                "```\nTEST-UNEXPECTED-FAIL | a.html | broken\n```\n\n</details>\n",
+            ]
+        ),
+        "comments": [],
+        "commit_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    }
+
+    build_issue = BuildIssue(
+        task_id="build-linux64/opt-ID",
+        analyzer=mock_task(BuildTask, "build-linux64/opt"),
+        revision=revision,
+        level=Level.Error,
+        message="build failed: build-linux64/opt ",
+    )
+    reporter.publish(
+        [build_issue, test_issue], revision, [], [], [], AnalysisMode.BuildTest
+    )
+
+    assert json.loads(responses.calls[-1].request.body)["event"] == "REQUEST_CHANGES"
 
 
 def test_github_build_test_review_truncated(

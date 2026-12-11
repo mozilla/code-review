@@ -17,6 +17,7 @@ from code_review_bot.revisions import PhabricatorRevision
 from code_review_bot.tasks.a11y_frontend import handle_a11y_review_group
 from code_review_bot.tasks.clang_tidy_external import ExternalTidyIssue
 from code_review_bot.tasks.coverage import CoverageIssue
+from code_review_bot.tasks.test import intermittent_note
 from code_review_bot.testing_policy import apply_testing_policy_tag
 from code_review_bot.tools import treeherder
 
@@ -71,6 +72,12 @@ Errors found in the log of [{name}]({log}):
 COMMENT_OTHER_ERROR_DETAILS = """
 Errors for the {others} are available in their unit test results.
 """
+
+COMMENT_TEST_FAILURES = """
+{note}
+"""
+
+MAX_LISTED_TEST_FAILURES = 10
 
 FRONTEND_LINKS = """
 You can view these defects in the Diff Detail section of [Phabricator diff {diff_id}]({phabricator_diff_url}).
@@ -391,7 +398,10 @@ class PhabricatorReporter(Reporter):
 
         # Calc stats for issues inside the patch, grouped by class and sorted by number of issues
         defects = []
-        stats = self.calc_stats(issues)
+        test_failures = [issue for issue in issues if issue.is_test_failure()]
+        stats = self.calc_stats(
+            [issue for issue in issues if not issue.is_test_failure()]
+        )
         for stat in sorted(stats, key=lambda x: (x["total"], x["analyzer"])):
             defect_nb = []
             if stat["nb_build_errors"] > 0:
@@ -408,6 +418,15 @@ class PhabricatorReporter(Reporter):
                     analyzer=analyzer_str, nb=" and ".join(defect_nb)
                 )
             )
+        for issue in test_failures[:MAX_LISTED_TEST_FAILURES]:
+            if issue.test:
+                defects.append(
+                    f" - 1 test failure in `{issue.test}` on {issue.tasks_markdown()}"
+                )
+            else:
+                defects.append(f" - 1 test failure in {issue.tasks_markdown()}")
+        if (nb := len(test_failures) - MAX_LISTED_TEST_FAILURES) > 0:
+            defects.append(f" - {self.pluralize('other test failure', nb)}")
         if defects:
             comment += "\n".join(defects) + "\n"
 
@@ -436,6 +455,9 @@ class PhabricatorReporter(Reporter):
             comment += COMMENT_WARNINGS.format(
                 nb_warnings=self.pluralize("defect", total_warnings)
             )
+
+        if test_failures:
+            comment += COMMENT_TEST_FAILURES.format(note=intermittent_note(revision))
 
         # Add colored error section
         total_errors = sum(1 for i in issues if i.level == Level.Error)

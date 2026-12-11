@@ -7,6 +7,8 @@ from abc import ABC, abstractmethod
 import structlog
 import yaml
 
+from code_review_bot.tasks.log_errors import extract_error_lines
+
 logger = structlog.get_logger(__name__)
 
 TASK_LINK = "{root_url}/tasks/{task_id}"
@@ -172,6 +174,40 @@ class AnalysisTask(BaseTask, ABC):
         """
         Given list of artifacts, return a list of Issue objects.
         """
+
+
+class LogAnalysisTask(AnalysisTask):
+    artifacts = [LOG_ARTIFACT]
+    streamed_artifacts = [LOG_ARTIFACT]
+    skipped_states = ("completed",)
+
+    def load_artifact(self, queue_service, artifact_name):
+        try:
+            return super().load_artifact(queue_service, artifact_name)
+        except Exception as e:
+            logger.warning(
+                "Failed to download artifact",
+                task_id=self.id,
+                run_id=self.run_id,
+                artifact=artifact_name,
+                error=str(e),
+            )
+            return None, True
+
+    def extract_log_errors(self, log):
+        if log is None:
+            return []
+
+        try:
+            return extract_error_lines(log)
+        except Exception as e:
+            logger.warning(
+                "Failed to read task log",
+                task_id=self.id,
+                run_id=self.run_id,
+                error=str(e),
+            )
+            return []
 
 
 class NoticeTask(BaseTask, ABC):

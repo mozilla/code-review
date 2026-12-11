@@ -95,6 +95,7 @@ class Reporter:
 
             publishable = sum(i.is_publishable() for i in _items)
             build_errors = sum(i.is_build_error() for i in _items)
+            test_failures = sum(i.is_test_failure() for i in _items)
 
             return {
                 "analyzer": analyzer.display_name,
@@ -104,8 +105,9 @@ class Reporter:
                 "publishable": publishable,
                 "publishable_paths": paths,
                 # Split results for normal publishable issues and build errors
-                "nb_defects": publishable - build_errors,
+                "nb_defects": publishable - build_errors - test_failures,
                 "nb_build_errors": build_errors,
+                "nb_test_failures": test_failures,
                 "nb_warnings": sum(i.level == Level.Warning for i in _items),
                 "nb_errors": sum(i.level == Level.Error for i in _items),
             }

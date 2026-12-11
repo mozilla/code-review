@@ -12,6 +12,7 @@ from code_review_bot.sources.github import (
     GithubClient,
     ReviewEvent,
 )
+from code_review_bot.tasks.test import intermittent_note
 
 logger = structlog.get_logger(__name__)
 
@@ -127,6 +128,8 @@ class GithubReporter(Reporter):
                     f"{'have' if len(publishable_issues) > 1 else 'has'} "
                     "been found in this revision."
                 )
+                if any(issue.is_test_failure() for issue in publishable_issues):
+                    header += f"\n{intermittent_note(revision)}"
                 errors = format_build_errors(
                     publishable_issues,
                     GITHUB_COMMENT_LIMIT - len(header) - 1,
