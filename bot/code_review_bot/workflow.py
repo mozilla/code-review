@@ -62,6 +62,11 @@ logger = structlog.get_logger(__name__)
 TASKCLUSTER_NAMESPACE = "project.relman.{channel}.code-review.{name}"
 TASKCLUSTER_INDEX_TTL = 7  # in days
 
+TESTS_PARAMETERS = {
+    "test_manifest_loader": "bugbug",
+    "optimize_strategies": "gecko_taskgraph.optimize:experimental.bugbug_reduced_manifests_config_selection_very_high_max_10",
+}
+
 DECISION_TASK_ROUTE = "gecko.v2.{repo}.revision.{revision}.taskgraph.decision"
 PUBLICATION_LOG_ARTIFACT = "public/logs/live_backing.log"
 BUILD_TEST_SKIPPED_MESSAGE = (
@@ -483,6 +488,12 @@ class Workflow:
             "target_tasks_method": "codereview",
             "optimize_target_tasks": True,
         }
+        if settings.tests_enabled(
+            base_conf,
+            revision.revision["fields"]["authorPHID"],
+            revision.phabricator_id,
+        ):
+            parameters.update(TESTS_PARAMETERS)
 
         # Apply the stack of patches and push to try
         output = worker.run(repository, build, parameters)

@@ -808,6 +808,164 @@ def test_start_analysis_git_rollout(
     assert conf["default_revision"] == "default"
 
 
+def with_tests_rollout(repository, **rollout):
+    return dict(repository, tests_rollout=rollout)
+
+
+def test_tests_rollout_configuration(mock_config):
+    assert all(conf.tests_rollout is None for conf in mock_config.repositories)
+
+    mock_config.setup(
+        "test",
+        [],
+        [
+            with_tests_rollout(
+                GIT_ROLLOUT_REPOSITORIES[0], usernames=["someone"], percentage=10
+            ),
+            GIT_ROLLOUT_REPOSITORIES[1],
+        ],
+    )
+    hg, git = mock_config.repositories
+    assert hg.tests_rollout == {"usernames": ["someone"], "percentage": 10}
+    assert git.tests_rollout is None
+    assert mock_config.tests_rollout_users == {}
+
+    with pytest.raises(AssertionError, match="is not a dict"):
+        mock_config.setup(
+            "test", [], [dict(GIT_ROLLOUT_REPOSITORIES[1], tests_rollout=[])]
+        )
+    with pytest.raises(AssertionError, match="between 0 and 100"):
+        mock_config.setup(
+            "test",
+            [],
+            [with_tests_rollout(GIT_ROLLOUT_REPOSITORIES[1], percentage=101)],
+        )
+    with pytest.raises(AssertionError, match="list of strings"):
+        mock_config.setup(
+            "test",
+            [],
+            [with_tests_rollout(GIT_ROLLOUT_REPOSITORIES[1], usernames="someone")],
+        )
+
+
+def test_tests_rollout_users(mock_config):
+    mock_config.setup(
+        "test",
+        [],
+        [
+            GIT_ROLLOUT_REPOSITORIES[0],
+            with_tests_rollout(GIT_ROLLOUT_REPOSITORIES[1], usernames=["someone"]),
+        ],
+    )
+    api = mock.MagicMock()
+    api.search_users.return_value = [
+        {"phid": "PHID-USER-someone", "fields": {"username": "someone"}}
+    ]
+    mock_config.load_tests_rollout_users(api)
+    api.search_users.assert_called_once_with(constraints={"usernames": ["someone"]})
+    assert mock_config.tests_rollout_users == {
+        "firefox": {"PHID-USER-someone": "someone"}
+    }
+
+    mock_config.setup("test", [], GIT_ROLLOUT_REPOSITORIES)
+    api.search_users.reset_mock()
+    mock_config.load_tests_rollout_users(api)
+    assert not api.search_users.called
+    assert mock_config.tests_rollout_users == {}
+
+
+@pytest.mark.parametrize(
+    "users, percentage, revision_id, enabled",
+    [
+        ({}, 0, 51, False),
+        ({"PHID-USER-someone": "someone"}, 0, 51, True),
+        ({"PHID-USER-other": "other"}, 0, 51, False),
+        ({}, 51, 51, False),
+        ({}, 52, 51, True),
+        ({}, 52, 151, True),
+        ({}, 100, 51, True),
+        ({}, 1, 100, True),
+    ],
+)
+def test_tests_enabled(
+    mock_config, users, percentage, revision_id, enabled, monkeypatch
+):
+    mock_config.setup(
+        "test",
+        [],
+        [
+            GIT_ROLLOUT_REPOSITORIES[0],
+            with_tests_rollout(GIT_ROLLOUT_REPOSITORIES[1], percentage=percentage),
+        ],
+    )
+    monkeypatch.setattr(mock_config, "tests_rollout_users", {"firefox": users})
+    hg, git = mock_config.repositories
+
+    assert mock_config.tests_enabled(git, "PHID-USER-someone", revision_id) is enabled
+    assert mock_config.tests_enabled(hg, "PHID-USER-someone", revision_id) is False
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+def test_start_analysis_tests_rollout(
+    mock_phabricator, mock_workflow, mock_config, tmpdir, monkeypatch, enabled
+):
+    from code_review_bot import workflow as workflow_module
+
+    mock_config.setup(
+        "test",
+        [],
+        [
+            GIT_ROLLOUT_REPOSITORIES[0],
+            with_tests_rollout(GIT_ROLLOUT_REPOSITORIES[1], percentage=0),
+        ],
+    )
+    monkeypatch.setattr(mock_config, "mercurial_cache", tmpdir)
+    monkeypatch.setattr(mock_config, "git_cache", tmpdir)
+    monkeypatch.setattr(
+        mock_config, "github", {"app_id": 12345, "app_privkey": "AppPrivateKey"}
+    )
+    monkeypatch.setattr(PhabricatorActions, "is_expired_build", lambda _, build: False)
+
+    git_repo, git_worker = mock.MagicMock(), mock.MagicMock()
+    monkeypatch.setattr(workflow_module, "GitRepository", git_repo)
+    monkeypatch.setattr(workflow_module, "GitWorker", git_worker)
+    monkeypatch.setattr(workflow_module, "MercurialRepository", mock.MagicMock())
+    monkeypatch.setattr(workflow_module, "MercurialWorker", mock.MagicMock())
+    git_worker.return_value.run.return_value = ("success", mock.MagicMock(), {})
+    mock_workflow.update_build = False
+
+    with mock_phabricator as api:
+        mock_workflow.phabricator = api
+        author = mock_author_phid(api)
+        monkeypatch.setattr(
+            mock_config, "git_rollout_users", {"mozilla-central": {author: "someone"}}
+        )
+        monkeypatch.setattr(
+            mock_config,
+            "tests_rollout_users",
+            {"firefox": {author: "someone"} if enabled else {}},
+        )
+        revision = PhabricatorRevision.from_phabricator_trigger(
+            build_target_phid="PHID-HMBT-test",
+            phabricator=api,
+        )
+        mock_workflow.start_analysis(revision)
+
+    parameters = git_worker.return_value.run.call_args.args[2]
+    expected = {
+        "enable_always_target": False,
+        "target_tasks_method": "codereview",
+        "optimize_target_tasks": True,
+    }
+    if enabled:
+        expected["test_manifest_loader"] = "bugbug"
+        expected["optimize_strategies"] = (
+            "gecko_taskgraph.optimize:experimental."
+            "bugbug_reduced_manifests_config_selection_very_high_max_10"
+        )
+    assert parameters == expected
+
+
 @pytest.mark.parametrize("missing_base", [False, True])
 def test_publish_analysis_phabricator_git_failure(missing_base):
     """A fail:git worker output marks the Phabricator build as failed."""
