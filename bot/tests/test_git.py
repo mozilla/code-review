@@ -4,12 +4,14 @@
 import base64
 import json
 import os.path
+import tempfile
 from pathlib import Path
 from unittest.mock import MagicMock
 
 import pytest
 from conftest import MockBuild
 from git.exc import GitCommandError
+from libmozdata.phabricator import PhabricatorPatch
 
 from code_review_bot.git import GitRepository, GitWorker
 from code_review_bot.vcs import MAX_PUSH_RETRIES, BaseWorker
@@ -90,17 +92,142 @@ def test_has_revision(mock_mc_git):
     assert mock_mc_git.has_revision(None) is False
 
 
-def test_get_base_identifier_no_git2hg(mock_mc_git):
-    """The git base is used directly: no Lando git2hg lookup."""
+AUTHOR = {"name": "John Doe", "email": "john@allizom.org"}
+
+
+def patch(id, base_revision, first_public_parent=None, merged=False, diff=""):
+    """A Phabricator patch with the fields apply_build reads"""
+    return PhabricatorPatch(
+        id,
+        f"PHID-DIFF-{id}",
+        diff,
+        base_revision,
+        [{"message": f"Bug 1 - Patch {id}", "author": AUTHOR}],
+        merged,
+        first_public_parent=first_public_parent,
+    )
+
+
+def build_for(stack):
+    """A build carrying a stack of patches"""
+    build = MockBuild(1234, "PHID-REPO-mc", 5678, "PHID-HMBT-deadbeef", dict(DIFF))
+    build.stack = stack
+    return build
+
+
+def commit_on(repo, parent, path, content, message):
+    """Commit `content` at `path` on top of `parent` with the plumbing, so
+    that no branch moves and the working tree is untouched; return the hash"""
+    with tempfile.NamedTemporaryFile("w", delete=False) as f:
+        f.write(content)
+    try:
+        blob = repo.git.hash_object("-w", f.name)
+    finally:
+        os.unlink(f.name)
+    repo.git.read_tree(parent)
+    repo.git.update_index("--add", "--cacheinfo", f"100644,{blob},{path}")
+    return repo.git.commit_tree(repo.git.write_tree(), "-p", parent, "-m", message)
+
+
+def test_base_attempts_no_git2hg(mock_mc_git):
+    """The git base is used directly: no Lando git2hg lookup. An unknown base
+    goes to the default revision, recorded as missing."""
     head = mock_mc_git.repo.head.commit.hexsha
+    default = mock_mc_git.default_revision
 
-    present = MagicMock(base_revision=head)
-    assert mock_mc_git.get_base_identifier([present]) == head
+    present = patch(10, head)
+    assert mock_mc_git.base_attempts(build_for([present]), [present]) == [
+        (head, head, False)
+    ]
 
-    # An unknown base is returned as-is: apply_build detects it is missing,
-    # records it on the build and falls back to the default revision
-    absent = MagicMock(base_revision="abcdef123456")
-    assert mock_mc_git.get_base_identifier([absent]) == "abcdef123456"
+    absent = patch(10, "abcdef123456")
+    assert mock_mc_git.base_attempts(build_for([absent]), [absent]) == [
+        (default, "abcdef123456", True)
+    ]
+
+
+def test_base_attempts_use_the_newest_public_parent(mock_mc_git):
+    """A stack is applied on the public parent recorded by its newest diff,
+    the commit the author last rebased on, when it exists locally; the bottom
+    patch's base revision, possibly left behind by moz-phab, then the default
+    revision are the fallbacks."""
+    repo = mock_mc_git.repo
+    head = repo.head.commit.hexsha
+    default = mock_mc_git.default_revision
+    # A public commit that is not the tip of the branch
+    other = commit_on(repo, head, "other.txt", "x\n", "Other")
+
+    # The bottom diff was not re-uploaded after the rebase: its base is gone,
+    # the newest diff on top records the new base
+    bottom = patch(10, "abcdef123456")
+    middle = patch(11, "fedcba654321")
+    newest = patch(12, "123456abcdef", first_public_parent=other)
+    stack = [bottom, middle, newest]
+    assert mock_mc_git.base_candidates(stack) == [other, "abcdef123456"]
+    assert mock_mc_git.base_attempts(build_for(stack), stack) == [
+        (other, other, False),
+        (default, "abcdef123456", True),
+    ]
+
+    # The newest diff is not always the top one
+    stack = [bottom, newest, middle]
+    assert mock_mc_git.base_attempts(build_for(stack), stack) == [
+        (other, other, False),
+        (default, "abcdef123456", True),
+    ]
+
+    # A public parent missing locally falls back to the bottom's base
+    bottom = patch(10, other)
+    newest = patch(12, "123456abcdef", first_public_parent="deadbeef" * 5)
+    stack = [bottom, middle, newest]
+    assert mock_mc_git.base_attempts(build_for(stack), stack) == [
+        (other, other, False),
+        (default, other, True),
+    ]
+
+    # Nothing exists locally: the default revision only, recorded as the
+    # bottom's base so that it is reported as missing
+    bottom = patch(10, "abcdef123456", first_public_parent="abcdef123456")
+    stack = [bottom, middle, newest]
+    assert mock_mc_git.base_attempts(build_for(stack), stack) == [
+        (default, "abcdef123456", True)
+    ]
+
+    # The public parent is the tip of the branch: nothing to add
+    newest = patch(12, "123456abcdef", first_public_parent=head)
+    stack = [bottom, middle, newest]
+    assert mock_mc_git.base_attempts(build_for(stack), stack) == [(head, head, False)]
+
+
+def test_base_attempts_prefer_the_default_revision_for_landed_parents(
+    mock_mc_git,
+):
+    """When the bottom patch's base is the author's copy of a parent that
+    landed since, the public parent predates that parent: the default
+    revision comes first, the public parent is only a fallback."""
+    repo = mock_mc_git.repo
+    head = repo.head.commit.hexsha
+    default = mock_mc_git.default_revision
+    other = commit_on(repo, head, "other.txt", "x\n", "Other")
+
+    parent = patch(10, head, merged=True)
+    top = patch(12, "b" * 40, first_public_parent=other)
+    assert mock_mc_git.parent_landed_since(build_for([parent, top]), top) is True
+    assert mock_mc_git.base_attempts(build_for([parent, top]), [top]) == [
+        (default, "b" * 40, True),
+        (other, other, False),
+    ]
+
+    # No merged patch below: the author's base is unknown for another reason
+    assert mock_mc_git.parent_landed_since(build_for([top]), top) is False
+    assert mock_mc_git.base_attempts(build_for([top]), [top]) == [
+        (other, other, False),
+        (default, "b" * 40, True),
+    ]
+
+    # The bottom patch's base exists: the author rebased after the landing
+    top = patch(12, other, first_public_parent=other)
+    assert mock_mc_git.parent_landed_since(build_for([parent, top]), top) is False
 
 
 def missing_blobs(repo):
@@ -145,6 +272,204 @@ def test_apply_patches(PhabricatorMock, mock_mc_git):
         "randomUsername <random>",
         "test <test>",
     ]
+
+
+# Changes the second line of feature.txt: applies on the commit adding the
+# file, nowhere else
+CHANGE_FEATURE = (
+    "diff --git a/feature.txt b/feature.txt\n"
+    "--- a/feature.txt\n"
+    "+++ b/feature.txt\n"
+    "@@ -1,2 +1,2 @@\n"
+    " one\n"
+    "-two\n"
+    "+three\n"
+)
+
+# Adds a file: applies anywhere
+ADD_FILE = (
+    "diff --git a/new.txt b/new.txt\n"
+    "new file mode 100644\n"
+    "--- /dev/null\n"
+    "+++ b/new.txt\n"
+    "@@ -0,0 +1 @@\n"
+    "+four\n"
+)
+
+
+def test_apply_build_falls_back_when_the_stack_does_not_apply(mock_mc_git):
+    """When only part of a rebased stack was re-submitted, the public parent
+    recorded by the newest diff can predate changes the bottom diff relies
+    on: the stack is then applied on the next base, the bottom's own."""
+    repo = mock_mc_git.repo
+    head = repo.head.commit.hexsha
+    feature = commit_on(repo, head, "feature.txt", "one\ntwo\n", "Add feature")
+
+    stack = [
+        PhabricatorPatch(
+            10,
+            "PHID-DIFF-bottom",
+            CHANGE_FEATURE,
+            feature,
+            [{"message": "Bug 1 - Change feature", "author": AUTHOR}],
+            False,
+        ),
+        PhabricatorPatch(
+            12,
+            "PHID-DIFF-top",
+            ADD_FILE,
+            "123456abcdef",
+            [{"message": "Bug 1 - Add a file", "author": AUTHOR}],
+            False,
+            first_public_parent=head,
+        ),
+    ]
+    build = build_for(stack)
+    assert mock_mc_git.base_attempts(build, stack) == [
+        (head, head, False),
+        (feature, feature, False),
+    ]
+
+    parent = mock_mc_git.apply_build(build)
+
+    # The newest public parent lacks feature.txt: the stack went on the
+    # bottom patch's base, recorded as the base of the build
+    assert repo.git.show(f"{parent}:feature.txt") == "one\nthree"
+    assert repo.git.show(f"{parent}:new.txt") == "four"
+    assert [c.message.strip() for c in repo.iter_commits(parent)] == [
+        "Bug 1 - Add a file\nDifferential Diff: PHID-DIFF-top",
+        "Bug 1 - Change feature\nDifferential Diff: PHID-DIFF-bottom",
+        "Add feature",
+        "Readme",
+    ]
+    assert build.base_revision == feature
+    assert build.missing_base_revision is False
+    assert build.actual_base_revision == feature
+    assert mock_mc_git.base_commit == feature
+
+
+def landed_parent_repo(mock_mc_git):
+    """Land a parent revision adding feature.txt on top of the Readme, as the
+    tip of the branch; return the public parent and the landed commit"""
+    repo = mock_mc_git.repo
+    public_parent = repo.head.commit.hexsha
+    landed = commit_on(
+        repo,
+        public_parent,
+        "feature.txt",
+        "one\ntwo\n",
+        "Bug 1 - Add feature\n\nDifferential Revision: https://phab/D1",
+    )
+    repo.git.update_ref(f"refs/heads/{mock_mc_git.default_revision}", landed)
+    return public_parent, landed
+
+
+def test_apply_build_applies_landed_parents_stacks_on_the_default_revision(
+    mock_mc_git,
+):
+    """A parent of the stack that landed after the author's public parent is
+    only in the default revision: the stack goes there, as a missing base,
+    even when it would apply on the public parent without the parent's
+    changes, which would then be missing from the analysed tree."""
+    repo = mock_mc_git.repo
+    public_parent, landed = landed_parent_repo(mock_mc_git)
+
+    # The author's copy of the landed parent is the base of their patch,
+    # which touches another file
+    local_parent = "b" * 40
+    parent = patch(10, public_parent, merged=True)
+    top = patch(12, local_parent, first_public_parent=public_parent, diff=ADD_FILE)
+    build = build_for([parent, top])
+    assert mock_mc_git.base_attempts(build, [top]) == [
+        (mock_mc_git.default_revision, local_parent, True),
+        (public_parent, public_parent, False),
+    ]
+
+    result = mock_mc_git.apply_build(build)
+
+    assert repo.git.show(f"{result}:feature.txt") == "one\ntwo"
+    assert repo.git.show(f"{result}:new.txt") == "four"
+    assert [c.message.strip() for c in repo.iter_commits(result)] == [
+        "Bug 1 - Patch 12\nDifferential Diff: PHID-DIFF-12",
+        "Bug 1 - Add feature\n\nDifferential Revision: https://phab/D1",
+        "Readme",
+    ]
+    assert build.base_revision == local_parent
+    assert build.missing_base_revision is True
+    assert build.actual_base_revision == mock_mc_git.default_revision
+    assert mock_mc_git.base_commit == landed
+
+
+def test_apply_build_falls_back_to_the_default_revision_for_landed_parents(
+    mock_mc_git,
+):
+    """Same with a patch that needs the landed parent's changes: it would
+    fail on the public parent, and applies on the default revision."""
+    repo = mock_mc_git.repo
+    public_parent, landed = landed_parent_repo(mock_mc_git)
+
+    local_parent = "b" * 40
+    stack = [
+        PhabricatorPatch(
+            10,
+            "PHID-DIFF-parent",
+            "",
+            public_parent,
+            [{"message": "Bug 1 - Add feature", "author": AUTHOR}],
+            True,
+        ),
+        PhabricatorPatch(
+            12,
+            "PHID-DIFF-top",
+            CHANGE_FEATURE,
+            local_parent,
+            [{"message": "Bug 1 - Change feature", "author": AUTHOR}],
+            False,
+            first_public_parent=public_parent,
+        ),
+    ]
+    build = build_for(stack)
+
+    parent = mock_mc_git.apply_build(build)
+
+    assert repo.git.show(f"{parent}:feature.txt") == "one\nthree"
+    assert [c.message.strip() for c in repo.iter_commits(parent)] == [
+        "Bug 1 - Change feature\nDifferential Diff: PHID-DIFF-top",
+        "Bug 1 - Add feature\n\nDifferential Revision: https://phab/D1",
+        "Readme",
+    ]
+    assert build.base_revision == local_parent
+    assert build.missing_base_revision is True
+    assert build.actual_base_revision == mock_mc_git.default_revision
+    assert mock_mc_git.base_commit == landed
+
+
+def test_apply_build_reports_the_best_base_when_nothing_applies(mock_mc_git):
+    """A stack that applies on no base fails with the error of the last
+    attempt, reported on the base it should have applied on."""
+    repo = mock_mc_git.repo
+    head = repo.head.commit.hexsha
+    feature = commit_on(repo, head, "feature.txt", "one\ntwo\n", "Add feature")
+    repo.git.update_ref(f"refs/heads/{mock_mc_git.default_revision}", feature)
+
+    stack = [
+        PhabricatorPatch(
+            10,
+            "PHID-DIFF-bottom",
+            CHANGE_FEATURE.replace("feature.txt", "missing.txt"),
+            head,
+            [{"message": "Bug 1 - Change a missing file", "author": AUTHOR}],
+            False,
+        ),
+    ]
+    build = build_for(stack)
+
+    with pytest.raises(GitCommandError, match="missing.txt"):
+        mock_mc_git.apply_build(build)
+
+    assert build.base_revision == head
+    assert build.missing_base_revision is False
+    assert build.actual_base_revision == head
 
 
 def test_add_try_commit(PhabricatorMock, mock_mc_git):
