@@ -30,7 +30,7 @@ TaskCluster = collections.namedtuple(
 )
 RepositoryConf = collections.namedtuple(
     "RepositoryConf",
-    "name, try_name, url, try_url, decision_env_prefix, ssh_user, repo_type, head_branch, git_rollout",
+    "name, try_name, url, try_url, decision_env_prefix, ssh_user, repo_type, head_branch, git_rollout, path_prefix",
     # repo_type is optional and defaults to Mercurial so existing repository
     # secrets keep working; set it to "git" to push to a Git remote instead.
     # head_branch is optional and only used by Git repositories: a branch
@@ -40,7 +40,9 @@ RepositoryConf = collections.namedtuple(
     # with the name of a Git repository of the same list under "repository",
     # the Phabricator "usernames" whose revisions are routed to it and a
     # "percentage" (0-100) of the other revisions routed to it as well.
-    defaults=("hg", None, None),
+    # path_prefix is optional: path of the repository within the analyzed tree
+    # (e.g. "comm/").
+    defaults=("hg", None, None, None),
 )
 
 
@@ -198,6 +200,12 @@ class Settings:
                     raise AssertionError(
                         f"Missing key {key} in repository configuration #{nb+1}"
                     )
+            prefix = data["path_prefix"]
+            if prefix is not None:
+                assert isinstance(prefix, str) and prefix.strip(
+                    "/"
+                ), f"path_prefix of repository {data['name']} must be a directory"
+                data["path_prefix"] = prefix.strip("/") + "/"
             return RepositoryConf(**data)
 
         self.repositories = [build_conf(i, repo) for i, repo in enumerate(repositories)]
@@ -292,6 +300,10 @@ class Settings:
                 names=self.git_rollout_users[repo.name].values(),
             )
 
+    def find_repository(self, name):
+        """The configured repository with that name, None when unknown"""
+        return next((repo for repo in self.repositories if repo.name == name), None)
+
     def git_rollout_repository(self, repository, author_phid, revision_id):
         """
         Get the Git repository a revision is routed to by the rollout of its
@@ -308,9 +320,7 @@ class Settings:
             reason = "percentage"
         else:
             return None
-        target = next(
-            repo for repo in self.repositories if repo.name == rollout["repository"]
-        )
+        target = self.find_repository(rollout["repository"])
         logger.info(
             "Routing revision to the Git repository",
             repository=target.name,

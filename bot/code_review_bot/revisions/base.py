@@ -87,6 +87,7 @@ class Revision(ABC):
         self.files = []
         self.deleted_files = set()
         self.lines = {}
+        self.path_prefix = None
 
     def persistent_id(self):
         """An identifier that is constant across all diffs for the same revision."""
@@ -151,6 +152,19 @@ class Revision(ABC):
         Load a file content at current revision from remote HGMO
         """
         raise NotImplementedError
+
+    def relocate_issues(self, issues):
+        """Strip path_prefix from issue paths, dropping issues outside of it"""
+        if self.path_prefix is None:
+            return issues
+
+        relocated = []
+        for issue in issues:
+            if issue.path.startswith(self.path_prefix):
+                issue.path = issue.path.removeprefix(self.path_prefix)
+                relocated.append(issue)
+
+        return relocated
 
     def has_file(self, path):
         """

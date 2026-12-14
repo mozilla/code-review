@@ -7,6 +7,7 @@ import pytest
 import rs_parsepatch
 
 from code_review_bot.revisions import phabricator as phabricator_revisions
+from code_review_bot.tasks.lint import MozLintIssue, MozLintTask
 
 
 def test_phabricator(mock_config, mock_revision):
@@ -322,3 +323,57 @@ def test_find_build_test_target(
         )
     else:
         phabricator.search_build_target.assert_not_called()
+
+
+def test_path_prefix_lookup(
+    mock_config, mock_phabricator, mock_decision_task, monkeypatch
+):
+    from code_review_bot.revisions import Revision
+
+    with mock_phabricator as api:
+        revision = Revision.from_try_decision_task(
+            mock_decision_task, "PHID-HMBT-test", api
+        )
+        assert revision.path_prefix is None
+
+        monkeypatch.setattr(
+            mock_config,
+            "repositories",
+            [repo._replace(path_prefix="comm/") for repo in mock_config.repositories],
+        )
+        revision = Revision.from_try_decision_task(
+            mock_decision_task, "PHID-HMBT-test", api
+        )
+        assert revision.path_prefix == "comm/"
+
+
+def test_relocate_issues(mock_revision, mock_task):
+    mock_revision.analyze_patch()
+
+    def _issue(path):
+        return MozLintIssue(
+            mock_task(MozLintTask, "source-test-mozlint-test-manifest"),
+            path,
+            0,
+            "warning",
+            2,
+            "test-manifest",
+            "Dummy test",
+            "dummy rule",
+            mock_revision,
+        )
+
+    in_patch = _issue("comm/test.txt")
+    outside_patch = _issue("comm/other.txt")
+    tree_file = _issue("test.txt")
+    issues = [in_patch, tree_file, outside_patch]
+
+    assert mock_revision.relocate_issues(issues) == issues
+    assert tree_file.path == "test.txt"
+
+    mock_revision.path_prefix = "comm/"
+    assert mock_revision.relocate_issues(issues) == [in_patch, outside_patch]
+    assert in_patch.path == "test.txt"
+    assert in_patch.in_patch
+    assert outside_patch.path == "other.txt"
+    assert not outside_patch.in_patch

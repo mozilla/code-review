@@ -108,6 +108,7 @@ class PhabricatorRevision(Revision):
         patch=None,
         url=None,
         repository_type="hg",
+        path_prefix=None,
     ):
         super().__init__()
 
@@ -143,6 +144,7 @@ class PhabricatorRevision(Revision):
 
         # Patch analysis
         self.patch = patch
+        self.path_prefix = path_prefix
 
     def persistent_id(self):
         return self.phabricator_id
@@ -249,6 +251,7 @@ class PhabricatorRevision(Revision):
             constraints={"phids": [revision["fields"]["repositoryPHID"]]},
         )
         assert len(repos["data"]) == 1, "Repository not found on Phabricator"
+        repository_conf = settings.find_repository(repos["data"][0]["fields"]["name"])
 
         # Load target patch from Phabricator for Try mode
         patch = phabricator.load_raw_diff(diff_id)
@@ -317,6 +320,7 @@ class PhabricatorRevision(Revision):
             repository_try_name=repository_try_name,
             base_repository=base_repository,
             repository_type=repository_type,
+            path_prefix=repository_conf.path_prefix if repository_conf else None,
         )
 
     @staticmethod
@@ -421,8 +425,7 @@ class PhabricatorRevision(Revision):
         ), f"No repository found on Phabrictor for {repo_phid}"
         phab_repo = repos["data"][0]
         repo_name = phab_repo["fields"]["name"]
-        known_repos = {r.name: r for r in settings.repositories}
-        repository = known_repos.get(repo_name)
+        repository = settings.find_repository(repo_name)
         if repository is None:
             raise Exception(
                 f"No repository found in configuration for {repo_name} - {repo_phid}"
