@@ -421,8 +421,7 @@ class PhabricatorRevision(Revision):
         ), f"No repository found on Phabrictor for {repo_phid}"
         phab_repo = repos["data"][0]
         repo_name = phab_repo["fields"]["name"]
-        known_repos = {r.name: r for r in settings.repositories}
-        repository = known_repos.get(repo_name)
+        repository = settings.find_repository(repo_name)
         if repository is None:
             raise Exception(
                 f"No repository found in configuration for {repo_name} - {repo_phid}"

@@ -292,6 +292,10 @@ class Settings:
                 names=self.git_rollout_users[repo.name].values(),
             )
 
+    def find_repository(self, name):
+        """The configured repository with that name, None when unknown"""
+        return next((repo for repo in self.repositories if repo.name == name), None)
+
     def git_rollout_repository(self, repository, author_phid, revision_id):
         """
         Get the Git repository a revision is routed to by the rollout of its
@@ -308,9 +312,7 @@ class Settings:
             reason = "percentage"
         else:
             return None
-        target = next(
-            repo for repo in self.repositories if repo.name == rollout["repository"]
-        )
+        target = self.find_repository(rollout["repository"])
         logger.info(
             "Routing revision to the Git repository",
             repository=target.name,
