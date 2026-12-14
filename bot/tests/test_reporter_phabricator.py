@@ -29,7 +29,7 @@ from code_review_bot.tasks.tgdiff import COMMENT_TASKGRAPH_DIFF
 
 VALID_BUILD_TEST_MESSAGE = """
 Code analysis found 1 defect in diff [42](https://phabricator.services.mozilla.com/differential/diff/42/):
- - 1 build error found by [build-linux64/opt](https://firefox-ci-tc.services.mozilla.com/api/queue/v1/task/build-linux64/opt-ID/runs/0/artifacts/public/logs/live_backing.log)
+ - Build failed on [build-linux64/opt](https://firefox-ci-tc.services.mozilla.com/api/queue/v1/task/build-linux64/opt-ID/runs/0/artifacts/public/logs/live_backing.log)
 
 IMPORTANT: Found 1 defect (error level) that must be fixed before landing.
 
@@ -43,9 +43,7 @@ You can view these defects in the Diff Detail section of [Phabricator diff 42](h
 
 VALID_BUILD_TEST_WITH_ERRORS_MESSAGE = """
 Code analysis found 3 defects in diff [42](https://phabricator.services.mozilla.com/differential/diff/42/):
- - 1 build error found by [build-linux64/opt](https://firefox-ci-tc.services.mozilla.com/api/queue/v1/task/build-linux64/opt-ID/runs/0/artifacts/public/logs/live_backing.log)
- - 1 build error found by [build-macosx64/opt](https://firefox-ci-tc.services.mozilla.com/api/queue/v1/task/build-macosx64/opt-ID/runs/0/artifacts/public/logs/live_backing.log)
- - 1 build error found by [build-win64/opt](https://firefox-ci-tc.services.mozilla.com/api/queue/v1/task/build-win64/opt-ID/runs/0/artifacts/public/logs/live_backing.log)
+ - Build failed on [build-linux64/opt](https://firefox-ci-tc.services.mozilla.com/api/queue/v1/task/build-linux64/opt-ID/runs/0/artifacts/public/logs/live_backing.log), [build-macosx64/opt](https://firefox-ci-tc.services.mozilla.com/api/queue/v1/task/build-macosx64/opt-ID/runs/0/artifacts/public/logs/live_backing.log), [build-win64/opt](https://firefox-ci-tc.services.mozilla.com/api/queue/v1/task/build-win64/opt-ID/runs/0/artifacts/public/logs/live_backing.log)
 
 IMPORTANT: Found 3 defects (error level) that must be fixed before landing.
 
