@@ -1084,6 +1084,7 @@ class Workflow:
                             task=task.name,
                             id=task.id,
                         )
+                        task_issues = revision.relocate_issues(task_issues)
                         stats.report_task(task, task_issues)
                         issues += task_issues
 

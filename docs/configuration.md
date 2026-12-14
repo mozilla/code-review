@@ -103,6 +103,11 @@ common:
       # instead of the base revision specified by Phabricator
       use_latest_revision: true
 
+      # (Optional) Where this repository is checked out in the analyzed tree (e.g.
+      # "comm/" for comm-central). Issues outside of it are dropped, the others
+      # are reported relative to it
+      path_prefix: "comm/"
+
       # (Optional, hg only) Gradual migration to a Git repository of this list:
       # the revisions selected below are analyzed through the named Git repository
       # (its clone, try push and links) instead of this one, the others keep
