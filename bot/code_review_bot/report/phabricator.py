@@ -247,7 +247,7 @@ class PhabricatorReporter(Reporter):
         rev_diffs = self.api.search_diffs(revision_phid=revision.phabricator_phid)
 
         if any(diff["id"] > revision.diff_id for diff in rev_diffs):
-            logger.warning(
+            logger.info(
                 "A newer diff exists on this patch, skipping the comment publication"
             )
             return publishable_issues, patches

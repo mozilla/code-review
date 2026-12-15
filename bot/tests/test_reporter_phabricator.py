@@ -1297,7 +1297,7 @@ def test_phabricator_newer_diff(
             },
             {
                 "event": "A newer diff exists on this patch, skipping the comment publication",
-                "log_level": "warning",
+                "log_level": "info",
             },
         ]
 
