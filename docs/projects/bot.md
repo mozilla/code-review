@@ -95,6 +95,12 @@ It could be deprecated now that we have better tracking and management of issues
 
 Build errors are really bad, and we want to send an email to the developer when they occur. So this reporter simply sends an email to the developer using Taskcluster notification system.
 
+### Test failures
+
+On the pushes running the tests bugbug selects, the build-test analysis also reports the failures of the `test-*` tasks. They are read from the `errorsummary.log` artifacts of the tasks, or from their log when those report no failure, and a test failing on several tasks is reported once.
+
+Test failures are reported as warnings: they don't fail the build-test analysis on Phabricator, Lando shows them as warnings, the GitHub review only requests changes when there are build errors too, and the build error reporter ignores them. As they may be intermittent or happen without the patch, every report points to Treeherder, which knows the known intermittent failures.
+
 ### Backend
 
 The backend has no reporter as it's more tightly coupled to the bot system, but every issue is published on the backend.

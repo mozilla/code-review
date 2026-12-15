@@ -117,6 +117,9 @@ def mock_issues(mock_task):
         def is_build_error(self):
             return self.nb % 4 == 0
 
+        def is_test_failure(self):
+            return False
+
     return [MockIssue(i) for i in range(5)]
 
 

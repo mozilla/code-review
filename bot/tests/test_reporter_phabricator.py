@@ -14,6 +14,7 @@ from code_review_bot import Level
 from code_review_bot.analysis import AnalysisMode
 from code_review_bot.report.phabricator import PhabricatorReporter
 from code_review_bot.revisions import ImprovementPatch, PhabricatorRevision, Revision
+from code_review_bot.tasks import test as test_tasks
 from code_review_bot.tasks.build import BuildIssue, BuildTask
 from code_review_bot.tasks.clang_format import ClangFormatIssue, ClangFormatTask
 from code_review_bot.tasks.clang_tidy import ClangTidyIssue, ClangTidyTask
@@ -26,6 +27,7 @@ from code_review_bot.tasks.default import DefaultIssue, DefaultTask
 from code_review_bot.tasks.docupload import COMMENT_LINK_TO_DOC
 from code_review_bot.tasks.lint import MozLintIssue, MozLintTask
 from code_review_bot.tasks.tgdiff import COMMENT_TASKGRAPH_DIFF
+from code_review_bot.tools import treeherder
 
 VALID_BUILD_TEST_MESSAGE = """
 Code analysis found 1 defect in diff [42](https://phabricator.services.mozilla.com/differential/diff/42/):
@@ -56,6 +58,32 @@ foo.cpp:1:1: error: linux is broken
 ```
 
 Errors for the 1 other failed task are available in their unit test results.
+
+
+---
+
+If you see a problem in this automated review, [please report it here](https://bugzilla.mozilla.org/enter_bug.cgi?product=Developer+Infrastructure&component=Source+Code+Analysis&short_desc=[Automated+review]+THIS+IS+A+PLACEHOLDER&comment=**Phabricator+URL:**+https://phabricator.services.mozilla.com/...&format=__default__).
+
+You can view these defects in the Diff Detail section of [Phabricator diff 42](https://phabricator.services.mozilla.com/differential/diff/42/).
+"""
+
+VALID_BUILD_TEST_WITH_TEST_FAILURES_MESSAGE = """
+Code analysis found 3 defects in diff [42](https://phabricator.services.mozilla.com/differential/diff/42/):
+ - 1 build error found by [build-linux64/opt](https://firefox-ci-tc.services.mozilla.com/api/queue/v1/task/build-linux64/opt-ID/runs/0/artifacts/public/logs/live_backing.log)
+ - 1 test failure in `dom/html/test/test_details.html` on 2 tasks, including [test-linux2404-64/opt-mochitest-plain-1]({linux_url})
+ - 1 test failure in [test-android-em-14-x86_64/opt-geckoview-mochitest-plain-1]({android_url})
+
+WARNING: Found 2 defects (warning level) that can be dismissed.
+
+Test failures may be intermittent, or already happen without this patch: check [Treeherder](https://treeherder.mozilla.org/#/jobs?repo=try&revision=deadc0ffee) for known intermittent failures before investigating them.
+
+IMPORTANT: Found 1 defect (error level) that must be fixed before landing.
+
+Errors found in the log of [dom/html/test/test_details.html](https://firefox-ci-tc.services.mozilla.com/api/queue/v1/task/test-linux2404-64/opt-mochitest-plain-1-ID/runs/0/artifacts/public/logs/live_backing.log):
+
+```
+TEST-UNEXPECTED-FAIL | dom/html/test/test_details.html | broken
+```
 
 
 ---
@@ -1658,6 +1686,76 @@ def test_phabricator_build_test_with_error_lines(
     assert "```" not in units[2]["details"]
 
     assert phab.comments[51] == [VALID_BUILD_TEST_WITH_ERRORS_MESSAGE]
+
+
+def test_phabricator_build_test_with_test_failures(
+    mock_config,
+    mock_phabricator,
+    mock_taskcluster_config,
+    phab,
+    mock_decision_task,
+    mock_task,
+):
+    mock_taskcluster_config.secrets = {}
+    with mock_phabricator as api:
+        revision = Revision.from_try_decision_task(
+            mock_decision_task, "PHID-HMBT-test", api
+        )
+        revision.id = 52
+        reporter = PhabricatorReporter({}, api=api)
+
+    linux = mock_task(test_tasks.TestTask, "test-linux2404-64/opt-mochitest-plain-1")
+    windows = mock_task(
+        test_tasks.TestTask, "test-windows11-64-25h2/opt-mochitest-plain-1"
+    )
+    android = mock_task(
+        test_tasks.TestTask, "test-android-em-14-x86_64/opt-geckoview-mochitest-plain-1"
+    )
+    build_issue = BuildIssue(
+        task_id="build-linux64/opt-ID",
+        analyzer=mock_task(BuildTask, "build-linux64/opt"),
+        revision=revision,
+        level=Level.Error,
+        message="build failed: build-linux64/opt ",
+    )
+    test_issue = test_tasks.TestIssue(
+        linux,
+        revision,
+        ("test", "dom/html/test/test_details.html"),
+        "dom/html/test/test_details.html",
+        ["TEST-UNEXPECTED-FAIL | dom/html/test/test_details.html | broken"],
+    )
+    test_issue.add_task(windows)
+    task_issue = test_tasks.TestIssue(android, revision, ("task", android.name))
+
+    issues, _ = reporter.publish(
+        [build_issue, test_issue, task_issue],
+        revision,
+        [],
+        [],
+        [],
+        AnalysisMode.BuildTest,
+    )
+    assert issues == [build_issue, test_issue, task_issue]
+
+    units = phab.build_messages["PHID-HMBT-test"][0]["unit"]
+    assert [unit["name"] for unit in units] == [
+        "build-linux64/opt",
+        "dom/html/test/test_details.html",
+        android.name,
+    ]
+    assert units[1]["details"].startswith("Code review bot found a **test failure**.")
+
+    assert phab.comments[51] == [
+        VALID_BUILD_TEST_WITH_TEST_FAILURES_MESSAGE.format(
+            linux_url=treeherder.get_job_url(
+                "try", "deadc0ffee", linux.id, linux.run_id
+            ),
+            android_url=treeherder.get_job_url(
+                "try", "deadc0ffee", android.id, android.run_id
+            ),
+        )
+    ]
 
 
 def test_phabricator_build_test_without_issues(
