@@ -319,6 +319,11 @@ class Workflow:
                 if task is None or getattr(task, "parse_issues", None) is None:
                     # Do ignore tasks that cannot be parsed as issues
                     continue
+                if task.state not in task.valid_states:
+                    logger.info(
+                        "Skipping task", state=task.state, id=task.id, name=task.name
+                    )
+                    continue
                 supported_tasks.append(task)
 
         # Find potential issues in the task group
@@ -1075,6 +1080,13 @@ class Workflow:
                     task = self.build_task(dep)
                 if task is None:
                     continue
+                if task.state == "exception" and not task.canceled:
+                    task_failures.append(task)
+                if task.state not in task.valid_states:
+                    logger.info(
+                        "Skipping task", state=task.state, id=task.id, name=task.name
+                    )
+                    continue
                 artifacts = task.load_artifacts(self.queue_service)
                 if artifacts is not None:
                     task_issues, task_patches = [], []
@@ -1186,9 +1198,12 @@ class Workflow:
                 if task is None:
                     continue
 
-                if task.state == "exception":
-                    if task.status["runs"][-1].get("reasonResolved") != "canceled":
-                        task_failures.append(task)
+                if task.state == "exception" and not task.canceled:
+                    task_failures.append(task)
+                if task.state not in task.valid_states:
+                    logger.info(
+                        "Skipping task", state=task.state, id=task.id, name=task.name
+                    )
                     continue
 
                 if isinstance(task, AnalysisTask):

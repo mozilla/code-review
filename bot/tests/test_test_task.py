@@ -430,9 +430,11 @@ def test_load_artifacts_listing_failure():
     assert list(artifacts) == [LOG_ARTIFACT]
 
 
-@pytest.mark.parametrize("state", ["completed", "exception"])
-def test_load_artifacts_skipped(state):
-    assert make_test_task(state).load_artifacts(configure_queue({}, state)) is None
+def test_load_artifacts_completed():
+    assert (
+        make_test_task("completed").load_artifacts(configure_queue({}, "completed"))
+        is None
+    )
 
 
 def test_intermittent_note(mock_revision):

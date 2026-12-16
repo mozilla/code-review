@@ -132,12 +132,11 @@ def test_load_artifacts_download_error():
     assert build_task("failed").load_artifacts(queue) == {}
 
 
-@pytest.mark.parametrize("state", ["completed", "exception", "running"])
-def test_load_artifacts_not_failed(state):
+def test_load_artifacts_completed():
     queue = MockQueue()
     queue.session = mock.Mock()
 
-    assert build_task(state).load_artifacts(queue) is None
+    assert build_task("completed").load_artifacts(queue) is None
     queue.session.get.assert_not_called()
 
 
