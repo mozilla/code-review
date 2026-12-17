@@ -180,14 +180,16 @@ def test_find_issues_doc_upload_failure_reported_once(mock_workflow, mock_revisi
 
 def test_find_issues_exception(mock_workflow, mock_revision):
     mock_workflow.zero_coverage_enabled = False
+    mock_workflow.task_failures_ignored = ["source-test-mozlint-ignored"]
     mock_workflow.setup_mock_tasks(
         {
             "remoteTryTask": {
-                "dependencies": ["exception", "canceled"],
+                "dependencies": ["exception", "canceled", "ignored"],
                 "name": "code-review-issues",
             },
             "exception": {"name": "source-test-mozlint-eslint", "state": "exception"},
             "canceled": {"name": "source-test-mozlint-flake8", "state": "exception"},
+            "ignored": {"name": "source-test-mozlint-ignored", "state": "exception"},
         }
     )
     mock_workflow.queue_service._status["canceled"]["status"]["runs"][0][
@@ -325,11 +327,13 @@ def test_find_build_test_issues_skips_running_tasks(mock_workflow, mock_revision
 
 
 def test_find_build_test_issues_exception(mock_workflow, mock_revision):
+    mock_workflow.task_failures_ignored = ["build-linux64/debug"]
     mock_workflow.setup_mock_tasks(
         with_build_test_ending(
             {
                 "exception-build": {"name": "build-linux64/opt", "state": "exception"},
                 "canceled-build": {"name": "build-win64/debug", "state": "exception"},
+                "ignored-build": {"name": "build-linux64/debug", "state": "exception"},
             }
         )
     )

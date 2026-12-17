@@ -1080,7 +1080,11 @@ class Workflow:
                     task = self.build_task(dep)
                 if task is None:
                     continue
-                if task.state == "exception" and not task.canceled:
+                if (
+                    task.state == "exception"
+                    and not task.canceled
+                    and task.name not in self.task_failures_ignored
+                ):
                     task_failures.append(task)
                 if task.state not in task.valid_states:
                     logger.info(
@@ -1198,7 +1202,11 @@ class Workflow:
                 if task is None:
                     continue
 
-                if task.state == "exception" and not task.canceled:
+                if (
+                    task.state == "exception"
+                    and not task.canceled
+                    and task.name not in self.task_failures_ignored
+                ):
                     task_failures.append(task)
                 if task.state not in task.valid_states:
                     logger.info(
