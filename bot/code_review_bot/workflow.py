@@ -319,10 +319,7 @@ class Workflow:
                 if task is None or getattr(task, "parse_issues", None) is None:
                     # Do ignore tasks that cannot be parsed as issues
                     continue
-                if task.state not in task.valid_states:
-                    logger.info(
-                        "Skipping task", state=task.state, id=task.id, name=task.name
-                    )
+                if not self.has_analyzable_state(task):
                     continue
                 supported_tasks.append(task)
 
@@ -1080,16 +1077,9 @@ class Workflow:
                     task = self.build_task(dep)
                 if task is None:
                     continue
-                if (
-                    task.state == "exception"
-                    and not task.canceled
-                    and task.name not in self.task_failures_ignored
-                ):
+                if self.is_reportable_exception(task):
                     task_failures.append(task)
-                if task.state not in task.valid_states:
-                    logger.info(
-                        "Skipping task", state=task.state, id=task.id, name=task.name
-                    )
+                if not self.has_analyzable_state(task):
                     continue
                 artifacts = task.load_artifacts(self.queue_service)
                 if artifacts is not None:
@@ -1202,16 +1192,9 @@ class Workflow:
                 if task is None:
                     continue
 
-                if (
-                    task.state == "exception"
-                    and not task.canceled
-                    and task.name not in self.task_failures_ignored
-                ):
+                if self.is_reportable_exception(task):
                     task_failures.append(task)
-                if task.state not in task.valid_states:
-                    logger.info(
-                        "Skipping task", state=task.state, id=task.id, name=task.name
-                    )
+                if not self.has_analyzable_state(task):
                     continue
 
                 if isinstance(task, AnalysisTask):
@@ -1250,6 +1233,19 @@ class Workflow:
             raise
 
         return issues, task_failures, notices, reviewers
+
+    def is_reportable_exception(self, task):
+        return (
+            task.state == "exception"
+            and not task.canceled
+            and task.name not in self.task_failures_ignored
+        )
+
+    def has_analyzable_state(self, task):
+        if task.state in task.valid_states:
+            return True
+        logger.info("Skipping task", state=task.state, id=task.id, name=task.name)
+        return False
 
     def build_task(self, task_status):
         """
