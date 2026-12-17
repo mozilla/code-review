@@ -20,7 +20,7 @@ from code_review_bot.analysis import (
     publish_analysis_lando,
     publish_analysis_phabricator,
 )
-from code_review_bot.config import PHABRICATOR_POLL_DELAYS, RepositoryConf
+from code_review_bot.config import PHABRICATOR_POLL_DELAYS, RepositoryConf, Settings
 from code_review_bot.revisions import PhabricatorRevision
 from code_review_bot.sources.phabricator import PhabricatorActions
 
@@ -701,11 +701,14 @@ def test_git_rollout_users(mock_config):
         ({"PHID-USER-someone": "someone"}, 0, 51, True),
         # Other author: Mercurial
         ({"PHID-USER-other": "other"}, 0, 51, False),
-        # Percentage applied on the revision id, 51 % 100 = 51
-        ({}, 51, 51, False),
-        ({}, 52, 51, True),
+        # Percentage spread over the revision ids
+        ({}, 10, 50, True),
+        ({}, 10, 51, False),
+        ({}, 50, 51, False),
+        ({}, 50, 52, True),
         ({}, 100, 51, True),
         ({}, 1, 100, True),
+        ({}, 1, 101, False),
     ],
 )
 def test_git_rollout_repository(
@@ -806,6 +809,20 @@ def test_start_analysis_git_rollout(
     assert conf["head_branch"] == "code-review/D{revision_id}"
     # The branch still comes from the Phabricator repository of the revision
     assert conf["default_revision"] == "default"
+
+
+@pytest.mark.parametrize("percentage", [0, 1, 10, 33, 50, 99, 100])
+def test_rollout_percentage_spread(percentage):
+    selected = [
+        revision_id
+        for revision_id in range(1000, 1100)
+        if Settings.rollout_reason({"percentage": percentage}, {}, None, revision_id)
+    ]
+    assert len(selected) == percentage
+    gaps = [b - a for a, b in zip(selected, selected[1:])]
+    assert all(gap <= -(-100 // percentage) for gap in gaps)
+    if percentage == 10:
+        assert selected == list(range(1000, 1100, 10))
 
 
 @pytest.mark.parametrize("missing_base", [False, True])

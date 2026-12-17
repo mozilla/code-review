@@ -306,7 +306,8 @@ class Settings:
             return None
         if author_phid in users:
             return "author"
-        if int(revision_id) % 100 < rollout.get("percentage", 0):
+        percentage = rollout.get("percentage", 0)
+        if int(revision_id) * percentage % 100 < percentage:
             return "percentage"
         return None
 
