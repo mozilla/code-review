@@ -51,7 +51,7 @@ Code analysis found 3 defects in diff [42](https://phabricator.services.mozilla.
 
 IMPORTANT: Found 3 defects (error level) that must be fixed before landing.
 
-Errors found in the log of [build-linux64/opt](https://firefox-ci-tc.services.mozilla.com/api/queue/v1/task/build-linux64/opt-ID/runs/0/artifacts/public/logs/live_backing.log):
+Errors found in the [log](https://firefox-ci-tc.services.mozilla.com/api/queue/v1/task/build-linux64/opt-ID/runs/0/artifacts/public/logs/live_backing.log) of build-linux64/opt:
 
 ```
 foo.cpp:1:1: error: linux is broken
@@ -79,7 +79,7 @@ Test failures may be intermittent, or already happen without this patch: check [
 
 IMPORTANT: Found 1 defect (error level) that must be fixed before landing.
 
-Errors found in the log of [dom/html/test/test_details.html](https://firefox-ci-tc.services.mozilla.com/api/queue/v1/task/test-linux2404-64/opt-mochitest-plain-1-ID/runs/0/artifacts/public/logs/live_backing.log):
+Errors found in the [log](https://firefox-ci-tc.services.mozilla.com/api/queue/v1/task/test-linux2404-64/opt-mochitest-plain-1-ID/runs/0/artifacts/public/logs/live_backing.log) of dom/html/test/test_details.html:
 
 ```
 TEST-UNEXPECTED-FAIL | dom/html/test/test_details.html | broken
