@@ -66,7 +66,7 @@ Please check this task manually.
 """
 
 COMMENT_ERROR_DETAILS = """
-Errors found in the log of [{name}]({log}):
+Errors found in the [log]({log}) of {name}:
 {details}"""
 
 COMMENT_OTHER_ERROR_DETAILS = """
