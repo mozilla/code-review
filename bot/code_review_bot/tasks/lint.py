@@ -152,6 +152,16 @@ class MozLintTask(AnalysisTask):
     def build_help_message(self, files):
         return "`./mach lint --warnings --outgoing`"
 
+    def task_level(self, level):
+        """
+        Failures of tier 2 tasks do not block landing (and are not backed out),
+        so their errors are reported as warnings: they are then only published
+        when inside the patch, instead of on any revision while the tree is broken.
+        """
+        if self.tier == 2 and level == Level.Error.value:
+            return Level.Warning.value
+        return level
+
     def parse_issues(self, artifacts, revision):
         """
         Parse issues from a log file content
@@ -163,7 +173,7 @@ class MozLintTask(AnalysisTask):
                 revision=revision,
                 path=issue.get("relpath", issue["path"]),
                 column=issue["column"],
-                level=issue["level"],
+                level=self.task_level(issue["level"]),
                 lineno=issue["lineno"],
                 lineoffset=issue.get("lineoffset"),
                 linter=issue["linter"],

@@ -205,3 +205,55 @@ def test_lineoffset(mock_config, mock_revision, mock_hgmo, mock_task):
     assert mock_revision.contains(issue)
     mock_revision.lines = {"test.ftl": [14]}
     assert not mock_revision.contains(issue)
+
+
+@pytest.mark.parametrize(
+    "extra, level, expected",
+    [
+        ({}, "error", "error"),
+        ({"treeherder": {"tier": 1}}, "error", "error"),
+        ({"treeherder": {"tier": 2}}, "error", "warning"),
+        ({"treeherder": {"tier": 2}}, "warning", "warning"),
+        ({"treeherder": {"tier": 3}}, "error", "error"),
+    ],
+)
+def test_tier_2_errors_as_warnings(
+    extra,
+    level,
+    expected,
+    mock_config,
+    mock_revision,
+    mock_hgmo,
+    mock_taskcluster_config,
+):
+    """
+    Check that errors of tier 2 mozlint tasks are reported as warnings,
+    so they are only published when inside the patch
+    """
+    task_status = {
+        "task": {
+            "metadata": {"name": "source-test-mozlint-typescript"},
+            "extra": extra,
+        },
+        "status": {},
+    }
+    task = MozLintTask("lintTaskId", task_status)
+    issue_payload = {
+        "path": "/builds/worker/checkouts/gecko/test.ts",
+        "relpath": "test.ts",
+        "column": 1,
+        "level": level,
+        "lineno": 10,
+        "linter": "typescript",
+        "message": "Duplicate identifier 'scrollbox'.",
+        "rule": "TS2300",
+    }
+    (issue,) = task.parse_issues(
+        {"public/code-review/mozlint.json": {"test.ts": [issue_payload]}},
+        mock_revision,
+    )
+    assert issue.level.value == expected
+
+    # Outside of the patch, only errors are published
+    assert not issue.in_patch
+    assert issue.is_publishable() == (expected == "error")
