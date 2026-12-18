@@ -52,6 +52,11 @@ class BaseTask:
         return self.name
 
     @property
+    def tier(self):
+        """Treeherder tier of the task, None when unknown"""
+        return self.task.get("extra", {}).get("treeherder", {}).get("tier")
+
+    @property
     def log(self):
         from code_review_bot import taskcluster as tc_config
 
