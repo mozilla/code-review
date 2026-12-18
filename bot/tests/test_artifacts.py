@@ -25,7 +25,7 @@ def test_loading_artifacts(log):
         "testTask",
         {
             "task": {"metadata": {"name": "test-task"}},
-            "status": {"state": "xxx", "runs": [{"runId": 0}]},
+            "status": {"state": "completed", "runs": [{"runId": 0}]},
         },
     )
 
@@ -34,21 +34,6 @@ def test_loading_artifacts(log):
     queue.configure({"testTask": {"artifacts": {"test.txt": "Hello World"}}})
     task.artifacts = ["test.txt"]
 
-    # Unsupported task state
-    assert task.load_artifacts(queue) is None
-    assert task.state == "xxx"
-    assert log.has("Invalid task state", state="xxx", level="warning")
-
-    # Invalid task state
-    log.events = []
-    task.status["state"] = "running"
-    assert task.load_artifacts(queue) is None
-    assert task.state == "running"
-    assert log.has("Invalid task state", state="running", level="warning")
-
-    # Valid task state
-    log.events = []
-    task.status["state"] = "completed"
     assert task.load_artifacts(queue) == {"test.txt": b"Hello World"}
     assert task.state == "completed"
     assert log.has(
@@ -56,7 +41,6 @@ def test_loading_artifacts(log):
     )
 
     # Skip completed tasks
-    task.valid_states = ("failed",)
     task.skipped_states = ("completed",)
 
     log.events = []

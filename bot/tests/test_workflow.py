@@ -178,6 +178,62 @@ def test_find_issues_doc_upload_failure_reported_once(mock_workflow, mock_revisi
     assert len(task_failures) == 1
 
 
+def test_find_issues_exception(mock_workflow, mock_revision):
+    mock_workflow.zero_coverage_enabled = False
+    mock_workflow.task_failures_ignored = ["source-test-mozlint-ignored"]
+    mock_workflow.setup_mock_tasks(
+        {
+            "remoteTryTask": {
+                "dependencies": ["exception", "canceled", "ignored"],
+                "name": "code-review-issues",
+            },
+            "exception": {"name": "source-test-mozlint-eslint", "state": "exception"},
+            "canceled": {"name": "source-test-mozlint-flake8", "state": "exception"},
+            "ignored": {"name": "source-test-mozlint-ignored", "state": "exception"},
+        }
+    )
+    mock_workflow.queue_service._status["canceled"]["status"]["runs"][0][
+        "reasonResolved"
+    ] = "canceled"
+
+    with mock.patch.object(MozLintTask, "load_artifacts") as load_artifacts:
+        issues, task_failures, _, _ = mock_workflow.find_issues(
+            mock_revision,
+            mock_workflow.ending_task_dependencies(
+                mock_workflow.load_task_group("remoteTryGroup"), "code-review-issues"
+            ),
+        )
+
+    assert issues == []
+    assert [task.id for task in task_failures] == ["exception"]
+    load_artifacts.assert_not_called()
+
+
+def test_find_issues_skips_running_tasks(mock_workflow, mock_revision):
+    mock_workflow.zero_coverage_enabled = False
+    mock_workflow.setup_mock_tasks(
+        {
+            "remoteTryTask": {
+                "dependencies": ["running"],
+                "name": "code-review-issues",
+            },
+            "running": {"name": "source-test-mozlint-eslint", "state": "running"},
+        }
+    )
+
+    with mock.patch.object(MozLintTask, "load_artifacts") as load_artifacts:
+        issues, task_failures, _, _ = mock_workflow.find_issues(
+            mock_revision,
+            mock_workflow.ending_task_dependencies(
+                mock_workflow.load_task_group("remoteTryGroup"), "code-review-issues"
+            ),
+        )
+
+    assert issues == []
+    assert task_failures == []
+    load_artifacts.assert_not_called()
+
+
 def with_build_test_ending(tasks, dependencies=None):
     return {
         **tasks,
@@ -253,12 +309,31 @@ def test_find_build_test_issues_task_error(mock_workflow, mock_revision):
             find_build_test_issues(mock_workflow, mock_revision)
 
 
+def test_find_build_test_issues_skips_running_tasks(mock_workflow, mock_revision):
+    mock_workflow.setup_mock_tasks(
+        with_build_test_ending(
+            {"running-build": {"name": "build-linux64/opt", "state": "running"}}
+        )
+    )
+
+    with mock.patch.object(BuildTask, "load_artifacts") as load_artifacts:
+        issues, task_failures, _, _ = find_build_test_issues(
+            mock_workflow, mock_revision
+        )
+
+    assert issues == []
+    assert task_failures == []
+    load_artifacts.assert_not_called()
+
+
 def test_find_build_test_issues_exception(mock_workflow, mock_revision):
+    mock_workflow.task_failures_ignored = ["build-linux64/debug"]
     mock_workflow.setup_mock_tasks(
         with_build_test_ending(
             {
                 "exception-build": {"name": "build-linux64/opt", "state": "exception"},
                 "canceled-build": {"name": "build-win64/debug", "state": "exception"},
+                "ignored-build": {"name": "build-linux64/debug", "state": "exception"},
             }
         )
     )
@@ -468,6 +543,34 @@ def test_find_issues_only_decision_task(mock_workflow, mock_revision):
 
     assert mock_workflow.find_issues(mock_revision, [decision]) == ([], [], [], [])
     mock_workflow.build_task.assert_not_called()
+
+
+def test_ingest_revision_skips_exception_tasks(
+    mock_workflow, mock_autoland_task, mock_phabricator, mock_hgmo
+):
+    mock_workflow.setup_mock_tasks(
+        {
+            "completed": {
+                "name": "source-test-mozlint-eslint",
+                "state": "completed",
+            },
+            "exception": {
+                "name": "source-test-mozlint-cargo-audit",
+                "state": "exception",
+            },
+        }
+    )
+    mock_workflow.index = mock.Mock()
+    mock_workflow.backend_api = mock.Mock(enabled=True)
+    with mock_phabricator as api:
+        revision = PhabricatorRevision.from_decision_task(mock_autoland_task, api)
+
+    with mock.patch.object(
+        MozLintTask, "load_artifacts", return_value={}
+    ) as load_artifacts:
+        mock_workflow.ingest_revision(revision, "autolandGroup")
+
+    assert load_artifacts.call_count == 1
 
 
 LINT_ONLY_TASKS = {

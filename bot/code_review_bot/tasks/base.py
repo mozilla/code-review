@@ -63,6 +63,13 @@ class BaseTask:
     def state(self):
         return self.status["state"]
 
+    @property
+    def canceled(self):
+        return (
+            self.state == "exception"
+            and self.status["runs"][-1].get("reasonResolved") == "canceled"
+        )
+
     @classmethod
     def build_from_route(cls, index_service, queue_service):
         """
@@ -125,15 +132,9 @@ class BaseTask:
         return content, False
 
     def load_artifacts(self, queue_service):
-        # Process only the supported final states
-        # as some tasks do not always have relevant output
+        # Some tasks do not always have relevant output
         if self.state in self.skipped_states:
             logger.info("Skipping task", state=self.state, id=self.id, name=self.name)
-            return
-        elif self.state not in self.valid_states:
-            logger.warning(
-                "Invalid task state", state=self.state, id=self.id, name=self.name
-            )
             return
 
         # Load relevant artifacts

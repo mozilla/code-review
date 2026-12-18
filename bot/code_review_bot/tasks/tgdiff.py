@@ -35,17 +35,6 @@ class TaskGraphDiffTask(NoticeTask):
         return "taskgraph-diff"
 
     def load_artifacts(self, queue_service):
-        # Process only the supported final states
-        # as some tasks do not always have relevant output
-        if self.state in self.skipped_states:
-            logger.info("Skipping task", state=self.state, id=self.id, name=self.name)
-            return
-        elif self.state not in self.valid_states:
-            logger.warning(
-                "Invalid task state", state=self.state, id=self.id, name=self.name
-            )
-            return
-
         logger.info("List artifacts", task_id=self.id)
         orig_root_url = queue_service.options["rootUrl"]
         summary = None
