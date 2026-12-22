@@ -589,7 +589,7 @@ def test_failure_mercurial(PhabricatorMock, mock_config, mock_mc):
         [
             b"import",
             b"--bypass",
-            b"--message=This patch has no real base and will crash libmozevent\nDifferential Diff: PHID-DIFF-666",
+            b"--message=This patch has no real base and will crash the bot\nDifferential Diff: PHID-DIFF-666",
             b"--user=code review bot <release-mgmt-analysis@mozilla.com>",
             b"-",
         ],
@@ -597,7 +597,7 @@ def test_failure_mercurial(PhabricatorMock, mock_config, mock_mc):
         [b"update", b"-rdefault", b"-C"],
         [
             b"import",
-            b"--message=This patch has no real base and will crash libmozevent\nDifferential Diff: PHID-DIFF-666",
+            b"--message=This patch has no real base and will crash the bot\nDifferential Diff: PHID-DIFF-666",
             b"--user=code review bot <release-mgmt-analysis@mozilla.com>",
             b"--similarity=95",
             b"--config=ui.patch=patch",

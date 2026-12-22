@@ -43,7 +43,7 @@ def get_issue_type(analysis_mode: AnalysisMode):
 
 class PhabricatorRevisionBuild(PhabricatorBuild):
     """
-    Convert the bot revision into a libmozevent compatible build
+    Convert the bot revision into a Phabricator build
     """
 
     def __init__(self, phab_revision, phabricator_api):

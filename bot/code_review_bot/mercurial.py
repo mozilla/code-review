@@ -31,9 +31,6 @@ def hg_run(cmd):
     Run a mercurial command without an hglib instance
     Useful for initial custom clones
     Redirects stdout & stderr to python's logger
-
-    This code has been copied from the libmozevent library
-    https://github.com/mozilla/libmozevent/blob/fd0b3689c50c3d14ac82302b31115d0046c6e7c8/libmozevent/utils.py#L77
     """
 
     def _log_process(output, name):
