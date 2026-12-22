@@ -407,7 +407,7 @@ class Workflow:
         # Initialize Phabricator build using revision
         build = PhabricatorRevisionBuild(revision, self.phabricator)
 
-        # Copy internal Phabricator credentials to setup libmozevent
+        # Copy internal Phabricator credentials to setup Phabricator actions
         phabricator = PhabricatorActions(
             url=self.phabricator.url,
             api_key=self.phabricator.api_key,
