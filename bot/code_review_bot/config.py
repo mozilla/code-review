@@ -30,7 +30,7 @@ TaskCluster = collections.namedtuple(
 )
 RepositoryConf = collections.namedtuple(
     "RepositoryConf",
-    "name, try_name, url, try_url, decision_env_prefix, ssh_user, repo_type, head_branch, git_rollout, path_prefix",
+    "name, try_name, url, try_url, decision_env_prefix, ssh_user, repo_type, head_branch, git_rollout, path_prefix, tests_rollout",
     # repo_type is optional and defaults to Mercurial so existing repository
     # secrets keep working; set it to "git" to push to a Git remote instead.
     # head_branch is optional and only used by Git repositories: a branch
@@ -42,7 +42,7 @@ RepositoryConf = collections.namedtuple(
     # "percentage" (0-100) of the other revisions routed to it as well.
     # path_prefix is optional: path of the repository within the analyzed tree
     # (e.g. "comm/").
-    defaults=("hg", None, None, None),
+    defaults=("hg", None, None, None, None),
 )
 
 
@@ -102,6 +102,8 @@ class Settings:
         # Users whose revisions are routed to a Git repository during a rollout
         # Indexed by repository name, then by their Phabricator ID
         self.git_rollout_users = {}
+
+        self.tests_rollout_users = {}
 
         # Always cleanup at the end of the execution
         atexit.register(self.cleanup)
@@ -215,12 +217,10 @@ class Settings:
         # A rollout must point to a Git repository of the same list
         known_repos = {repo.name: repo for repo in self.repositories}
         for repo in self.repositories:
+            self.validate_rollout(repo, "git_rollout")
             rollout = repo.git_rollout
             if rollout is None:
                 continue
-            assert isinstance(
-                rollout, dict
-            ), f"git_rollout of repository {repo.name} is not a dict"
             assert (
                 repo.repo_type == "hg"
             ), f"git_rollout of repository {repo.name} only applies to Mercurial"
@@ -228,15 +228,10 @@ class Settings:
             assert (
                 target is not None and target.repo_type == "git"
             ), f"git_rollout of repository {repo.name} must name a known Git repository"
-            usernames = rollout.get("usernames", [])
-            assert (
-                isinstance(usernames, list)
-                and all(isinstance(username, str) for username in usernames)
-            ), f"git_rollout usernames of repository {repo.name} must be a list of strings"
-            percentage = rollout.get("percentage", 0)
-            assert (
-                isinstance(percentage, int) and 0 <= percentage <= 100
-            ), f"git_rollout percentage of repository {repo.name} must be between 0 and 100"
+
+        self.tests_rollout_users = {}
+        for repo in self.repositories:
+            self.validate_rollout(repo, "tests_rollout")
 
         # Save prefixes for decision environment variables
         self.decision_env_prefixes = [
@@ -279,30 +274,82 @@ class Settings:
         }
         logger.info("Blacklisted users", names=self.user_blacklist.values())
 
-    def load_git_rollout_users(self, phabricator_api):
-        """
-        Load the users routed to a Git repository by a rollout from Phabricator API
-        """
-        self.git_rollout_users = {}
+    @staticmethod
+    def validate_rollout(repo, field):
+        rollout = getattr(repo, field)
+        if rollout is None:
+            return
+        assert isinstance(
+            rollout, dict
+        ), f"{field} of repository {repo.name} is not a dict"
+        usernames = rollout.get("usernames", [])
+        assert isinstance(usernames, list) and all(
+            isinstance(username, str) for username in usernames
+        ), f"{field} usernames of repository {repo.name} must be a list of strings"
+        percentage = rollout.get("percentage", 0)
+        assert (
+            isinstance(percentage, int) and 0 <= percentage <= 100
+        ), f"{field} percentage of repository {repo.name} must be between 0 and 100"
+
+    def load_rollout_users(self, phabricator_api, field, message):
+        users = {}
         for repo in self.repositories:
-            usernames = (repo.git_rollout or {}).get("usernames")
+            usernames = (getattr(repo, field) or {}).get("usernames")
             if not usernames:
                 continue
-            self.git_rollout_users[repo.name] = {
+            users[repo.name] = {
                 user["phid"]: user["fields"]["username"]
                 for user in phabricator_api.search_users(
                     constraints={"usernames": usernames}
                 )
             }
-            logger.info(
-                "Users routed to Git",
-                repository=repo.name,
-                names=self.git_rollout_users[repo.name].values(),
-            )
+            logger.info(message, repository=repo.name, names=users[repo.name].values())
+        return users
+
+    @staticmethod
+    def rollout_reason(rollout, users, author_phid, revision_id):
+        if not rollout:
+            return None
+        if author_phid in users:
+            return "author"
+        percentage = rollout.get("percentage", 0)
+        if int(revision_id) * percentage % 100 < percentage:
+            return "percentage"
+        return None
+
+    def load_git_rollout_users(self, phabricator_api):
+        """
+        Load the users routed to a Git repository by a rollout from Phabricator API
+        """
+        self.git_rollout_users = self.load_rollout_users(
+            phabricator_api, "git_rollout", "Users routed to Git"
+        )
 
     def find_repository(self, name):
         """The configured repository with that name, None when unknown"""
         return next((repo for repo in self.repositories if repo.name == name), None)
+
+    def load_tests_rollout_users(self, phabricator_api):
+        self.tests_rollout_users = self.load_rollout_users(
+            phabricator_api, "tests_rollout", "Users running tests"
+        )
+
+    def tests_enabled(self, repository, author_phid, revision_id):
+        reason = self.rollout_reason(
+            repository.tests_rollout,
+            self.tests_rollout_users.get(repository.name, {}),
+            author_phid,
+            revision_id,
+        )
+        if reason is None:
+            return False
+        logger.info(
+            "Running tests on the revision",
+            repository=repository.name,
+            revision=revision_id,
+            reason=reason,
+        )
+        return True
 
     def git_rollout_repository(self, repository, author_phid, revision_id):
         """
@@ -312,13 +359,13 @@ class Settings:
         applied on the revision id so a revision keeps its backend across diffs.
         """
         rollout = repository.git_rollout
-        if not rollout:
-            return None
-        if author_phid in self.git_rollout_users.get(repository.name, {}):
-            reason = "author"
-        elif int(revision_id) % 100 < rollout.get("percentage", 0):
-            reason = "percentage"
-        else:
+        reason = self.rollout_reason(
+            rollout,
+            self.git_rollout_users.get(repository.name, {}),
+            author_phid,
+            revision_id,
+        )
+        if reason is None:
             return None
         target = self.find_repository(rollout["repository"])
         logger.info(
