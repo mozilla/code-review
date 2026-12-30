@@ -12,7 +12,7 @@ Here is the overall summary of available documentation:
 - Projects details:
   - [backend](projects/backend.md)
   - [bot](projects/bot.md)
-  - [frontend](projects/bot.md)
+  - [frontend](projects/frontend.md)
 - How to add a new analyzer:
   - [How to trigger your task on new diffs](trigger.md)
   - [How to publish issues on Phabricator](publication.md)

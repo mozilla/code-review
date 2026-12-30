@@ -49,7 +49,7 @@ To load from testing
 
 ## Use a DB dump from testing or production
 
-You can retrieve a Database dump from an Heroku instance on your computer using (process [documented on Heroku](https://devcenter.heroku.com/articles/heroku-postgres-import-export)):
+You can retrieve a Database dump from a Heroku instance on your computer using (process [documented on Heroku](https://devcenter.heroku.com/articles/heroku-postgres-import-export)):
 
 ```
 heroku pg:backups:capture -a code-review-backend-testing
@@ -79,7 +79,7 @@ To restore the dump, use the following command (using the password used to start
 pg_restore --verbose --clean --no-acl --no-owner -h localhost -U postgres -d code_review latest.dump
 ```
 
-It's also possible to use a direct one-step command from Heroku, but you need to have a compatible version of pg_dump on your system (moght be tricky in some scenarios):
+It's also possible to use a direct one-step command from Heroku, but you need to have a compatible version of pg_dump on your system (might be tricky in some scenarios):
 
 ```
 heroku pg:pull  postgresql-concave-XXX --app code-review-backend-production postgresql://postgres@localhost:5432/prod

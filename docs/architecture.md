@@ -8,17 +8,17 @@ The code review bot is not a single piece, but a distributed system using severa
 
 ## Workflow
 
-1. For every new diff on the [Mozilla Phabricator instance](https://phabricator.services.mozilla.com/), an Harbormaster build is created (more details on the [Phabricator page](phabricator.md)
+1. For every new diff on the [Mozilla Phabricator instance](https://phabricator.services.mozilla.com/), a Harbormaster build is created (more details on the [Phabricator page](phabricator.md))
 2. The build triggers an HTTP request towards a Taskcluster Hook
 3. The Taskcluster hook triggers a new bot task in analysis mode
 4. That task then fetches the stack of patches, and tries to apply them locally,
 5. If the stack fails to apply, an error is reported directly on the Phabricator revision,
 6. If the stack applies cleanly, it's pushed on the Try server, exactly like a developer would do,
 7. The Try server creates a decision task on Taskcluster,
-8. The Decision tasks creates followup tasks, with code analyzers, and a custom code-review task.
+8. The Decision task creates followup tasks, with code analyzers, and a custom code-review task.
 9. The code analyzers run on the stack we produced, and list potential issues in a JSON file, that is stored and shared as a Taskcluster artifact,
 10. The final code-review task is triggered once all analyzers complete and just sends a Pulse message.
-11. The pulse messages triggers our own task hosted in a Taskcluster hook (see [bot](projects/bot.md) for more information)
+11. The pulse message triggers our own task hosted in a Taskcluster hook (see [bot](projects/bot.md) for more information)
 12. That task retrieves all the analyzers artifacts with issues, filters them, and updates the Phabricator build, reporting potential issues.
 13. That same task also publishes the issues on our backend hosted on Heroku (see [backend](projects/backend.md) for more information).
 
@@ -48,17 +48,17 @@ This has brought us several advantages:
 - we can update the publication code (the **bot** part) easily, just like any other Taskcluster hook payload
 - we can trigger the hook from different projects, with different rules and workflows
 - we get a trigger history for free thanks to the Taskcluster hook system
-- we can run several versions of the hook in parallel (the testing environment can receive the same pulse messages than production, allowing to run in _shadow mode_ - see [debugging](debugging.md) for that)
+- we can run several versions of the hook in parallel (the testing environment can receive the same pulse messages as production, allowing to run in _shadow mode_ - see [debugging](debugging.md) for that)
 
 ## Backend
 
-The backend is hosted on a single Heroku web dyno at https://api.code-review.moz.tools and linked to an Heroku Postgres database. This setup would allow us to scale easily if the need arises.
+The backend is hosted on a single Heroku web dyno at https://api.code-review.moz.tools and linked to a Heroku Postgres database. This setup would allow us to scale easily if the need arises.
 
 The Django web framework is used to build an efficient REST API (with [django-rest-framework](https://www.django-rest-framework.org/)), based on the official ORM system.
 
 Its main purpose is to store issues reported by the publication task at the end of its run, so that they can be retrieved later on by the frontend, if some developer wants to see the reports for any revision in more details.
 
-For more information, read the [backend](backend.md) documentation.
+For more information, read the [backend](projects/backend.md) documentation.
 
 ## Frontend
 

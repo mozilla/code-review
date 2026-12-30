@@ -8,7 +8,7 @@ from .validator import validate
 
 
 def test_top_struct():
-    """Only a dict should be supoprted as top structure"""
+    """Only a dict should be supported as top structure"""
     with pytest.raises(AssertionError, match="Top structure is not a dict"):
         validate([])
     with pytest.raises(AssertionError, match="Top structure is not a dict"):

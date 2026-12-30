@@ -142,7 +142,7 @@ class Settings:
             self.phabricator_build_target = os.environ["PHABRICATOR_BUILD_TARGET"]
             assert self.phabricator_build_target.startswith(
                 "PHID-HMBT"
-            ), f"Not a phabrication build target PHID: {self.phabricator_build_target}"
+            ), f"Not a phabricator build target PHID: {self.phabricator_build_target}"
             mode = os.environ.get("ANALYSIS_MODE")
             if mode is None:
                 raise Exception("ANALYSIS_MODE must be set in the env!")

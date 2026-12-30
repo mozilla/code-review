@@ -70,7 +70,7 @@ This format should be used by new analyzers, as this does not require any change
 
 ## Reporters
 
-The publication task support several reporters to publish issues. They are defined in the shared [configuration](/docs/configuration.md).
+The publication task supports several reporters to publish issues. They are defined in the shared [configuration](/docs/configuration.md).
 
 ### Phabricator
 

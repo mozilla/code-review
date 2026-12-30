@@ -35,7 +35,7 @@ pg_restore -h localhost --user devuser -d code_review_dev path/to/dump
 
 ## Upgrade an existing PostgreSQL database
 
-The PostgreSQL data is stored through a Docker volume. To avoid any data loss, we advice to save a copy of the volume before following the below instructions. The volume is usually located at `/var/lib/docker/volumes/code-review_pgdata/`.
+The PostgreSQL data is stored through a Docker volume. To avoid any data loss, we advise saving a copy of the volume before following the below instructions. The volume is usually located at `/var/lib/docker/volumes/code-review_pgdata/`.
 
 We recommend performing the update using `pg_dump`, as it simplifies handling multiple major PostgreSQL updates.
 Make sure you ran all the latest migrations and checked out to the latest version before continuing.

@@ -266,7 +266,7 @@ class BaseWorker:
     FAILURE_MODE: str | None = None
     # Repository class handled by this worker
     REPOSITORY_CLASS = BaseRepository
-    # Lowercase error messages elligible for a push retry
+    # Lowercase error messages eligible for a push retry
     ELIGIBLE_RETRY_ERRORS: list[str] = []
 
     def __init__(

@@ -192,7 +192,7 @@ class CreationAPITestCase(APITestCase):
 
     def test_create_issue_disabled(self):
         """
-        Check we can create a issue through the API
+        Check we can create an issue through the API
         """
         data = {
             "hash": "somemd5hash",

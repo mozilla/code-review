@@ -791,7 +791,7 @@ def mock_taskcluster_config(monkeypatch):
 @pytest.fixture
 def mock_hgmo():
     """
-    Mock HGMO raw-file response to build a issue hash
+    Mock HGMO raw-file response to build an issue hash
     """
 
     def fake_raw_file(request):
@@ -895,7 +895,7 @@ def mock_backend(mock_backend_secret):
         return (201, {}, json.dumps(payload))
 
     def post_issue(request):
-        """Create a issue when not available in db"""
+        """Create an issue when not available in db"""
         diff_id = int(request.path_url.split("/")[3])
         payload = json.loads(request.body)
 

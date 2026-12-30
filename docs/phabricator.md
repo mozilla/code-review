@@ -13,7 +13,7 @@ The patch is a **Diff**, linked to a unique **Revision**. When a developer updat
 
 Phabricator instances can be configured with [Herald rules](https://secure.phabricator.com/book/phabricator/article/herald/) to react to internal events. This allows us to get a new [Harbormaster build](https://secure.phabricator.com/book/phabricator/article/harbormaster/) for every new patch.
 
-An **Harbormaster build** is made so that external tools (like the code review bot) can analyze a **Diff** and report back on its status. It can have 3 states:
+A **Harbormaster build** is made so that external tools (like the code review bot) can analyze a **Diff** and report back on its status. It can have 3 states:
 
 - `work` when the build is in progress,
 - `pass` when the build is valid (no issues),
@@ -40,7 +40,7 @@ To interact with Phabricator, we need to use their _~REST_ API. It's self docume
 
 Our Phabricator API client is developed in a separate repository [libmozdata](https://github.com/mozilla/libmozdata/blob/master/libmozdata/phabricator.py), but still maintained by the same team.
 
-Please note that the Phabricator API use a _weird_ style to pass parameters (only POST requests, with a JSON payload inside a dict urlencoded: use the existing client instead of writing your own).
+Please note that the Phabricator API uses a _weird_ style to pass parameters (only POST requests, with a JSON payload inside a dict urlencoded: use the existing client instead of writing your own).
 
 ## Endpoints
 

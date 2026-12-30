@@ -190,7 +190,7 @@ class BaseIssue(abc.ABC):
 
     def as_error(self):
         """
-        Build the Markdown content for for build error issues
+        Build the Markdown content for build error issues
         """
         raise NotImplementedError
 

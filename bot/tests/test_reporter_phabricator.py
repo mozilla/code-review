@@ -582,7 +582,7 @@ def test_phabricator_no_coverage_on_deleted_file(
     mock_task,
 ):
     """
-    Ensure missing coverage warning is not publicated when a file is deleted
+    Ensure missing coverage warning is not published when a file is deleted
     """
 
     def raise_404(*args, **kwargs):
