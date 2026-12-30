@@ -69,7 +69,7 @@ Key `reporter` is `mail`
 
 The emails are sent through Taskcluster notify service, the hook must have `notify:email:*` in its scopes (enabled on our staging & production instances)
 
-Only one configuration is required: `emails` is a list of emails addresses receiving the admin output for each analysis.
+Only one configuration is required: `emails` is a list of email addresses receiving the admin output for each analysis.
 
 This reporter will send detailed information about every issue.
 
@@ -98,7 +98,7 @@ Configuration:
 
 This reporter will send detailed information about every **publishable** issue in a review.
 
-In case no issue is found, the reported will approve the Pull Request.
+In case no issue is found, the reporter will approve the Pull Request.
 
 ## Example configuration
 

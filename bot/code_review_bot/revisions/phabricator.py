@@ -422,7 +422,7 @@ class PhabricatorRevision(Revision):
         )
         assert (
             len(repos["data"]) == 1
-        ), f"No repository found on Phabrictor for {repo_phid}"
+        ), f"No repository found on Phabricator for {repo_phid}"
         phab_repo = repos["data"][0]
         repo_name = phab_repo["fields"]["name"]
         repository = settings.find_repository(repo_name)

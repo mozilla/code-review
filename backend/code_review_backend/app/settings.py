@@ -211,7 +211,7 @@ LOGGING = {
 # Use production Phabricator instance by default
 PHABRICATOR_HOST = "https://phabricator.services.mozilla.com"
 
-# Limit the automatic creation of reositories to allowed hosts
+# Limit the automatic creation of repositories to allowed hosts
 ALLOWED_REPOSITORY_HOSTS = ["hg.mozilla.org", "github.com"]
 
 DYNO = env("DYNO")

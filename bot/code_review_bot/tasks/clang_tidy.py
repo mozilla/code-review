@@ -21,8 +21,8 @@ ISSUE_MARKDOWN = """
 - **Clang check**: {check}
 - **Publishable check**: {publishable_check}
 - **Expanded Macro**: {expanded_macro}
-- **Publishable **: {publishable}
-- **Checker reliability **: {reliability} (false positive risk)
+- **Publishable**: {publishable}
+- **Checker reliability**: {reliability} (false positive risk)
 
 {notes}
 """

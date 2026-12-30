@@ -139,8 +139,8 @@ def test_as_markdown(mock_revision, mock_task, mock_taskcluster_config):
 - **Clang check**: dummy-check
 - **Publishable check**: yes
 - **Expanded Macro**: no
-- **Publishable **: no
-- **Checker reliability **: high (false positive risk)
+- **Publishable**: no
+- **Checker reliability**: high (false positive risk)
 
 
 """
