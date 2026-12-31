@@ -71,9 +71,14 @@ BUILD_TEST_SKIPPED_MESSAGE = (
     "based on an older version of the tree; rebasing it should enable build and "
     "test analysis."
 )
+# Matches the line logged by libmozdata when the bot publishes the link to its own try
+# push. The messages of the patches are logged too, and often link to a try push made by
+# the developer: matching from the start of the line ignores anything they quote.
 TREEHERDER_LINK_REGEX = re.compile(
-    rb"treeherder\.mozilla\.org/(?:#/)?jobs\?repo=(?P<repo>[\w-]+)"
-    rb"&revision=(?P<revision>[0-9a-f]{12,40})"
+    rb"^\S+ \S+ \[INFO *\] Created HarborMaster link on \S+ : "
+    rb"https://treeherder\.mozilla\.org/#/jobs\?repo=(?P<repo>[\w-]+)"
+    rb"&revision=(?P<revision>[0-9a-f]{12,40})",
+    re.MULTILINE,
 )
 
 

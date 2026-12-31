@@ -945,11 +945,21 @@ def test_publish_link(mock_phabricator, mock_workflow):
 TREEHERDER_LOG = """
 2026-08-21 05:51:27 [INFO] Mercurial stdout=b'remote: Follow the progress of your build on Treeherder:\\n'
 2026-08-21 05:51:27 [INFO] Mercurial stdout=b'remote:   https://treeherder.mozilla.org/jobs?repo=try&revision=02af25daadb64b42939b5a3f382c6d5f2a6f311e\\n'
-2026-08-21 05:51:41 [INFO] Created HarborMaster link on PHID-HMBT-old : https://treeherder.mozilla.org/#/jobs?repo=try&revision=02af25daadb64b42939b5a3f382c6d5f2a6f311e
+2026-08-21 05:51:41.000655 [INFO    ] Created HarborMaster link on PHID-HMBT-old : https://treeherder.mozilla.org/#/jobs?repo=try&revision=02af25daadb64b42939b5a3f382c6d5f2a6f311e
 """
 
 DECISION_ROUTE = (
     "gecko.v2.try.revision.02af25daadb64b42939b5a3f382c6d5f2a6f311e.taskgraph.decision"
+)
+
+# The bot logs the message of each patch on a single line. It can link to a try push made
+# by the developer, or even quote a log of the bot.
+DEVELOPER_LOG = r"""
+2026-08-21 05:51:20.000872 [INFO    ] Applying patch message='Bug 1 - Fix it\n\nTest Plan:\nhttps://treeherder.mozilla.org/jobs?repo=try&revision=387cac2922cf4b5d81d0bbbcc08d85bec9096816\n2026-08-21 05:51:10.000655 [INFO    ] Created HarborMaster link on PHID-HMBT-other : https://treeherder.mozilla.org/#/jobs?repo=try&revision=387cac2922cf4b5d81d0bbbcc08d85bec9096816'
+"""
+
+DEVELOPER_ROUTE = (
+    "gecko.v2.try.revision.387cac2922cf4b5d81d0bbbcc08d85bec9096816.taskgraph.decision"
 )
 
 BUILDABLES = {
@@ -1054,16 +1064,40 @@ def test_find_try_decision_task(mock_config, mock_workflow):
     assert mock_workflow.find_try_decision_task("oldPublicationTask") == "decisionTask"
 
 
-def test_find_try_decision_task_without_try_push(mock_config, mock_workflow):
+@pytest.mark.parametrize("repo", ["firefox-crb", "try"])
+def test_find_try_decision_task_ignores_developer_push(
+    mock_config, mock_workflow, repo
+):
     """
-    A build that never reached the try push stage is simply skipped
+    A try push linked in the message of the patch is not the one made by the bot,
+    even when both were made on the same repository
     """
     mock_workflow.queue_service.session.add(
         "get",
         "http://tc.test/oldPublicationTask/artifacts/public/logs/live_backing.log",
-        "Nothing was pushed to try",
+        DEVELOPER_LOG + TREEHERDER_LOG.replace("repo=try", f"repo={repo}"),
     )
-    mock_workflow.index_service.configure({})
+    mock_workflow.index_service.configure(
+        {
+            "developerTask": {"route": DEVELOPER_ROUTE},
+            "botTask": {"route": DECISION_ROUTE.replace(".try.", f".{repo}.")},
+        },
+    )
+
+    assert mock_workflow.find_try_decision_task("oldPublicationTask") == "botTask"
+
+
+def test_find_try_decision_task_without_try_push(mock_config, mock_workflow):
+    """
+    A build that never reached the try push stage is simply skipped, even when the
+    message of the patch links to a try push
+    """
+    mock_workflow.queue_service.session.add(
+        "get",
+        "http://tc.test/oldPublicationTask/artifacts/public/logs/live_backing.log",
+        DEVELOPER_LOG,
+    )
+    mock_workflow.index_service.configure({"developerTask": {"route": DEVELOPER_ROUTE}})
 
     assert mock_workflow.find_try_decision_task("oldPublicationTask") is None
 
